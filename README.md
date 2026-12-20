@@ -1,0 +1,73 @@
+# agy-recent-chats
+
+[中文说明](#中文说明) | [English](#english)
+
+---
+
+## 中文说明
+
+一款独立的 Antigravity 2.0 侧边栏增强插件：在保留原生按项目文件夹分组的前提下，额外增加一个类似 Codex 风格的**可折叠「最近（Recent）」跨项目时间倒序会话区块**，零第三方依赖，不修改 `app.asar`。
+
+![Recent Chats Sidebar 演示截图](docs/preview.png)
+
+### 核心特性
+- **显示位置可自由切换**：
+  - **底部模式（默认）**：直接接在原生项目与会话列表的最末尾，**完全不挤压原列表，共用单个滚动条**（与 Codex 体验一致）；
+  - **顶部模式**：放在项目文件夹上方，默认占侧栏约 40% 高度（同时看到约 6 条最近 + 7 个项目，列表内可流畅滚动 10/50 条），支持拖动分隔线调高或折叠。
+- **跨项目时间倒序聚合**：合并全部项目的未归档对话；默认隐藏定时任务会话（可在设置中按需开启）；子智能体更新自动汇总至主会话，不单独刷屏；自动过滤内部自动提交轨迹。
+- **紧凑信息与悬浮预览卡片**：
+  - 默认展示 **10 条**，支持折叠/展开区块；点击「展开更多」一次展开至上限（默认 **50 条**）；
+  - 每条会话附带紧凑的**所属项目小标签**，保留未读蓝点、定时任务时钟图标、运行中/待确认状态指示；
+  - **悬浮会话预览卡片**：鼠标悬停在任意最近会话上时，在侧栏右侧弹出预览卡片，展示完整标题、所属项目、更新时间、最近一轮提问与回复摘要以及轮次切换，点击会话无刷新路由跳转。
+- **独立运行与 13 语言支持**：提供右侧栏 Sidecar 设置面板与区块标题栏快捷设置（总开关、显示位置、默认条数、展开上限、项目标签、定时任务、置顶项、相对时间、默认折叠、冷启动自动带参重启、13 种界面语言）。
+
+### 安装、分享与卸载
+```bash
+# macOS / Linux 安装到 ~/.gemini/config/plugins/agy-recent-chats
+bash install.sh
+
+# Windows PowerShell 安装
+powershell -ExecutionPolicy Bypass -File install.ps1
+
+# 打包可分享给朋友的 zip 安装包（输出到 dist/）
+npm run pack
+
+# 卸载（默认保留配置，加 --purge-data 一并清理）
+bash uninstall.sh
+```
+- **每次启动自动加载**：安装并启用后，Antigravity 每次启动都会自动拉起插件 Sidecar；若客户端直接冷启动时未带本地调试端口，插件内置防循环保护机制会自动带 `--remote-debugging-port=0` 重启一次启用侧栏（也可在设置中关闭并改为手动重启）。
+- **查看与配置入口**：在 Antigravity 左侧栏 **插件（Plugins）** 中可管理启停；在右侧辅助面板可打开 **Recent Chats** 完整设置页；鼠标悬停在左侧栏 `最近 ∨` 标题栏右侧点击 `⚙` 也可原地切换位置和常用选项。
+
+### 运行时范围与安全透明声明
+- **零外网请求**：仅连接本机 `127.0.0.1` 的 Antigravity 本地调试端口（`DevToolsActivePort`）与插件自身带随机 Token 鉴权的本地环回设置服务。
+- **数据隔离**：仅读写本插件私有目录 `~/.gemini/antigravity/plugin_data/agy-recent-chats/`，不修改 `app.asar` 或其他插件目录，不触碰 OAuth/系统钥匙串凭据。
+- **安全渲染**：全部注入 DOM 与 SVG 均通过标准 DOM API 与 `textContent` 构建，不使用 `innerHTML` / `outerHTML` / `eval`。
+
+---
+
+## English
+
+A standalone Antigravity 2.0 sidebar plugin that adds a collapsible, Codex-style **Recent** cross-project conversation section to the left sidebar—with configurable **bottom** (default) or **top** placement, zero external dependencies, and without modifying `app.asar`.
+
+![Recent Chats Sidebar Preview](docs/preview.png)
+
+### Features
+- **Flexible placement**:
+  - **Bottom mode (default)**: Mounted seamlessly at the end of the native scrollable list—zero squeezing of projects/conversations, single unified scrollbar (Codex style).
+  - **Top mode**: Placed above project folders using ~40% of the sidebar height by default (~6 recent chats + ~7 project folders visible together), with drag-to-resize and collapse controls.
+- **Cross-project chronological view**: Aggregates active conversations across all projects sorted by latest activity, hides scheduled automation runs by default (configurable), rolls subagent updates up to the root conversation, and excludes archived and internal auto-commit trajectories.
+- **Native feel & hover preview card**: Default 10 items with one-click expand up to 50, collapsible header, compact project badges, unread blue dots, scheduled task clock icons, SPA click navigation, and a floating hover preview card showing full title, project, updated time, and latest Q&A turn summary.
+- **Standalone & localized**: Automatic managed sidecar loading, loop-protected cold-start debug-port relaunch, dedicated Aux Pane settings UI plus inline quick-settings popover, and full 13-language support.
+
+### Install, Share & Uninstall
+```bash
+bash install.sh              # macOS / Linux
+npm run pack                 # Build shareable dist/agy-recent-chats-v1.0.0.zip
+bash uninstall.sh            # Or pass --purge-data
+```
+On Windows PowerShell: `powershell -ExecutionPolicy Bypass -File install.ps1`.
+
+### Runtime & Security Scope
+- **Zero outbound network requests**: Communicates only over `127.0.0.1` with Antigravity's local `DevToolsActivePort` and its own token-authenticated loopback API.
+- **Strict isolation**: Writes only to `~/.gemini/antigravity/plugin_data/agy-recent-chats/`. Never touches `app.asar`, other plugins, or OS keyrings / OAuth tokens.
+- **Safe DOM**: Built exclusively with `createElement` / `createElementNS` / `textContent` (no `innerHTML`, `outerHTML`, or `eval`).

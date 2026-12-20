@@ -1,0 +1,26 @@
+{
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "restart_policy": "always",
+  "env": {
+    "NODE_USE_ENV_PROXY": "0"
+  },
+  "display_name": "Recent Chats",
+  "description": "Collapsible cross-project Recent conversations section for the Antigravity sidebar.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Recent Chats",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Recent Chats"
+      }
+    ]
+  }
+}

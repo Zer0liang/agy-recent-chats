@@ -1,0 +1,16 @@
+{
+  "name": "agy-recent-chats",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "install:local": "bash install.sh",
+    "uninstall:local": "bash uninstall.sh",
+    "pack": "node scripts/pack.mjs"
+  }
+}
