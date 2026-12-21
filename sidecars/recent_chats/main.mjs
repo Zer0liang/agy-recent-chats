@@ -4,7 +4,6 @@ import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCdpInjector, readDebugPort } from './lib/cdp.mjs';
-import { createPreviewReader } from './lib/preview.mjs';
 import {
   buildManualLaunchCommand,
   evaluateAutoRelaunch,
@@ -82,7 +81,7 @@ function readJsonBody(req, maxBytes = 8192) {
   });
 }
 
-export function startLocalApiServer({ settingsStore, previewReader, getCdp, token = API_TOKEN } = {}) {
+export function startLocalApiServer({ settingsStore, getCdp, token = API_TOKEN } = {}) {
   return new Promise((resolve, reject) => {
     const server = createServer(async (req, res) => {
       const origin = String(req.headers.origin || '');
@@ -111,13 +110,6 @@ export function startLocalApiServer({ settingsStore, previewReader, getCdp, toke
 
       if (!isValidToken(url.searchParams.get('token'), token)) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized' }, origin);
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/preview') {
-        const cid = String(url.searchParams.get('cid') || '').trim();
-        const result = previewReader ? previewReader.read(cid) : { ok: true, cid, available: false, totalTurns: 0, turns: [], latest: null };
-        sendJson(res, result.ok === false ? 400 : 200, result, origin);
         return;
       }
 
@@ -162,12 +154,10 @@ if (IS_DIRECT_RUN) {
   } catch {}
 
   const settingsStore = createSettingsStore(DATA_DIR);
-  const previewReader = createPreviewReader();
   let cdpInjector = null;
 
   const { server: apiServer, port: apiPort } = await startLocalApiServer({
     settingsStore,
-    previewReader,
     getCdp: () => cdpInjector,
     token: API_TOKEN
   });

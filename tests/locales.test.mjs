@@ -8,6 +8,9 @@ test('all 13 locales are complete, include position labels, and contain no power
   assert.ok(expectedKeys.includes('settingPosition'));
   assert.ok(expectedKeys.includes('positionTop'));
   assert.ok(expectedKeys.includes('positionBottom'));
+  for (const deadKey of ['updatedAt', 'previewLoading', 'previewEmpty']) {
+    assert.equal(expectedKeys.includes(deadKey), false, `Dead locale key should be removed: ${deadKey}`);
+  }
 
   for (const lang of SUPPORTED_LANGUAGES) {
     assert.ok(LANGUAGE_LABELS[lang], `Missing language label for ${lang}`);

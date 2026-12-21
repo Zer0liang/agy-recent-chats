@@ -26,12 +26,13 @@ const DATA_HELPERS_SOURCE = [
   matchLocale
 ].map(fn => fn.toString()).join('\n');
 
-export function buildInjectScript({ apiBase, token, version = '1.0.0', settings = {}, bundleHash = '' }) {
+export function buildInjectScript({ apiBase, token, version = '1.0.0', settings = {}, bundleHash = '', settingsSig = '' }) {
   const configJson = JSON.stringify({
     apiBase: String(apiBase || ''),
     token: String(token || ''),
     version: String(version || '1.0.0'),
     bundleHash: String(bundleHash || ''),
+    settingsSig: String(settingsSig || ''),
     settings
   });
   const messagesJson = JSON.stringify(MESSAGES);
@@ -48,8 +49,6 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
   const MIN_LIST_HEIGHT = 96;
   const MAX_LIST_HEIGHT = 600;
   const DEFAULT_TOP_HEIGHT = 204;
-  const HOVER_OPEN_DELAY_MS = 220;
-  const HOVER_CLOSE_DELAY_MS = 140;
 
   const existing = globalThis[INSTANCE_KEY];
   if (
@@ -67,6 +66,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
   ${DATA_HELPERS_SOURCE}
 
   let disposed = false;
+  let currentSettingsSig = String(CFG.settingsSig || '');
   let currentSettings = {
     enabled: true,
     position: 'bottom',
@@ -115,10 +115,18 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
   let lastFocused = true;
   let lastRenderSig = '';
   let lastMetricsSig = '';
+  let appliedMetricKeys = [];
   let mountEl = null;
-  let listContainerEl = null;
+  let sectionRoot = null;
+  let reactDisabled = false;
+  let rootBoundaryResetKey = 0;
+  let activeResizeCancel = null;
+  let lastConvListEl = null;
+  let lastSampleCid = '';
   let storeUnsub = null;
   let subscribedStore = null;
+  let lastRouterRef = null;
+  let lastProjectServiceRef = null;
   let renderTimer = null;
   let pollTimer = null;
   let scrollActive = false;
@@ -126,15 +134,61 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
   let pendingScrollRender = false;
   let lastMinuteBucket = Math.floor(Date.now() / 60000);
 
-  // Hover preview card state
-  const previewCache = new Map();
-  const previewInflight = new Map();
-  let hoverCardEl = null;
-  let hoverOpenTimer = null;
-  let hoverCloseTimer = null;
-  let hoveredItem = null;
-  let hoveredAnchor = null;
-  let hoverTurnOffset = 0;
+  // Dynamically discovered Antigravity native components (zero hardcoded minified names).
+  const MAX_PROBE_ATTEMPTS = 3;
+  const PROBE_RETRY_COOLDOWN_MS = 3000;
+  const PROBE_MAX_RETRIES = 3;
+  const PROBE_RETRY_DELAY_MS = 25;
+  const TRIGGER_WAIT_MS = 25;
+  const MAX_ROW_SCANS = 3;
+  const MAX_SCAN_NODES = 600;
+  const COMP_BLACKLIST_THRESHOLD = 2;
+  const DIALOG_SELECTOR = '[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+  const MENU_WATCH_MS = 60;
+  const MENU_CLOSE_GRACE_TICKS = 2;
+  const MENU_IDLE_CLOSE_TICKS = 6;
+  const MENU_OPEN_TIMEOUT_TICKS = 20;
+  const brokenNativeComps = new Set();
+  const compFailCounts = new Map();
+  const nativeKit = {
+    probeAttempts: 0,
+    lastProbeAt: 0,
+    version: 0,
+    SectionHeader: null,
+    SidebarRow: null,
+    StatusComp: null,
+    HoverRoot: null,
+    HoverTrigger: null,
+    HoverContent: null,
+    HoverSectionsComp: null,
+    hoverDecorations: null,
+    scrollSuppression: null,
+    TitlebarMenu: null
+  };
+  let nativeKitProbePromise = null;
+  let activeNativeMenu = null;
+  let pendingMenuCid = '';
+  let nativeMenuReqSeq = 0;
+
+  const resetNativeKit = () => {
+    nativeKit.probeAttempts = 0;
+    nativeKit.lastProbeAt = 0;
+    nativeKit.SectionHeader = null;
+    nativeKit.SidebarRow = null;
+    nativeKit.StatusComp = null;
+    nativeKit.HoverRoot = null;
+    nativeKit.HoverTrigger = null;
+    nativeKit.HoverContent = null;
+    nativeKit.HoverSectionsComp = null;
+    nativeKit.hoverDecorations = null;
+    nativeKit.scrollSuppression = null;
+    nativeKit.TitlebarMenu = null;
+    nativeKit.version++;
+    brokenNativeComps.clear();
+    compFailCounts.clear();
+    reactDisabled = false;
+    rootBoundaryResetKey++;
+  };
 
   const currentConversationId = () => {
     const m = String(globalThis.location?.pathname || '').match(/^\\/c\\/([^/?#]+)/);
@@ -157,6 +211,28 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     return out;
   };
 
+  const wrapWithProviders = (React, element, providers) => {
+    let node = element;
+    for (const p of providers) {
+      node = React.createElement(p.type, { value: p.value }, node);
+    }
+    return node;
+  };
+
+  const walkFiber = (rootFiber, predicate, maxNodes = 500) => {
+    const out = [];
+    const queue = rootFiber ? [rootFiber] : [];
+    let count = 0;
+    while (queue.length && count < maxNodes) {
+      const cur = queue.shift();
+      count++;
+      if (predicate(cur)) out.push(cur);
+      if (cur.child) queue.push(cur.child);
+      if (cur !== rootFiber && cur.sibling) queue.push(cur.sibling);
+    }
+    return out;
+  };
+
   const getPageSource = () => (
     document.querySelector('[data-testid="conversation-list-sidebar"]')
     || document.querySelector('[data-testid="sidebar-navigation-items"]')
@@ -165,20 +241,42 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     || document.body?.firstElementChild
   );
 
-  const getStore = () => {
-    const list = getProviders(getPageSource());
-    return list.map(p => p.value?.store).find(s => s?.getState && s?.dispatch) || null;
+  const isElementVisible = el => {
+    if (!el || !el.isConnected) return false;
+    if (el.hidden || el.getAttribute?.('aria-hidden') === 'true') return false;
+    if (typeof el.getBoundingClientRect === 'function') {
+      const r = el.getBoundingClientRect();
+      if (r && (r.width <= 0 || r.height <= 0)) return false;
+    }
+    return true;
   };
 
-  const getRouter = () => {
-    const list = getProviders(getPageSource());
-    return list.map(p => p.value).find(v => typeof v?.navigate === 'function' && typeof v?.buildRouteTree === 'function') || null;
+  const getFiberRootContainer = el => {
+    for (let f = getFiber(el); f; f = f.return) {
+      if (f.tag === 3 && f.stateNode?.containerInfo) return f.stateNode.containerInfo;
+    }
+    return null;
   };
 
-  const getProjectService = () => {
-    const list = getProviders(getPageSource());
-    return list.find(p => p.value?.core?.projectManagementService)?.value?.core?.projectManagementService || null;
+  const isOwnedByTempRoot = (el, host) => {
+    if (!el || !host) return false;
+    if (host.contains?.(el)) return true;
+    const container = getFiberRootContainer(el);
+    if (container) return container === host;
+    return null;
   };
+
+  const readContextBundle = sourceEl => {
+    const list = getProviders(sourceEl || getPageSource());
+    const store = list.map(p => p.value?.store).find(s => s?.getState && s?.dispatch) || null;
+    const router = list.map(p => p.value).find(v => typeof v?.navigate === 'function' && typeof v?.buildRouteTree === 'function') || null;
+    const projectService = list.find(p => p.value?.core?.projectManagementService)?.value?.core?.projectManagementService || null;
+    return { providers: list, store, router, projectService };
+  };
+
+  const getStore = sourceEl => readContextBundle(sourceEl).store;
+  const getRouter = sourceEl => readContextBundle(sourceEl).router;
+  const getProjectService = sourceEl => readContextBundle(sourceEl).projectService;
 
   const detectLanguage = () => {
     if (currentSettings.language && currentSettings.language !== 'auto') {
@@ -204,14 +302,6 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       }
     }
     return str;
-  };
-
-  const pad2 = n => String(n).padStart(2, '0');
-  const formatClockDate = ms => {
-    if (!ms || !Number.isFinite(ms)) return '';
-    const d = new Date(ms);
-    if (!Number.isFinite(d.getTime())) return '';
-    return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   };
 
   const formatRelativeTime = (updatedAtMs, compact = true) => {
@@ -255,18 +345,46 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     return svg;
   };
 
-  const iconChevron = () => createSvg(13, [{ d: 'M6 9l6 6 6-6' }], { class: 'agy-rc-chev' });
-  const iconClock = (size = 14) => createSvg(size, [
-    { tag: 'circle', cx: '12', cy: '12', r: '9' },
-    { d: 'M12 7.5v4.5l3 1.8' }
-  ], { class: 'agy-rc-clock' });
-  const iconFolder = (size = 13) => createSvg(size, [
-    { d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }
-  ], { class: 'agy-rc-meta-ico' });
-  const iconGear = () => createSvg(13, [
-    { tag: 'circle', cx: '12', cy: '12', r: '3' },
-    { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' }
-  ]);
+  const isRenderableComp = t => Boolean(t && (typeof t === 'function' || typeof t === 'object'));
+
+  const SVG_ICON_PATHS = {
+    chevron: [{ d: 'M6 9l6 6 6-6' }],
+    clock: [
+      { tag: 'circle', cx: '12', cy: '12', r: '9' },
+      { d: 'M12 7.5v4.5l3 1.8' }
+    ],
+    gear: [
+      { tag: 'circle', cx: '12', cy: '12', r: '3' },
+      { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' }
+    ]
+  };
+
+  const iconChevron = () => createSvg(13, SVG_ICON_PATHS.chevron, { class: 'agy-rc-chev' });
+  const iconClock = (size = 14) => createSvg(size, SVG_ICON_PATHS.clock, { class: 'agy-rc-clock' });
+
+  const createReactSvg = (React, size, defs, className) => React.createElement(
+    'svg',
+    {
+      width: size,
+      height: size,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.8,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      className,
+      'aria-hidden': 'true'
+    },
+    defs.map((def, idx) => {
+      const { tag = 'path', ...attrs } = def;
+      return React.createElement(tag, { key: idx, ...attrs });
+    })
+  );
+
+  const reactGearIcon = React => createReactSvg(React, 13, SVG_ICON_PATHS.gear);
+  const reactClockIcon = (React, size = 14) => createReactSvg(React, size, SVG_ICON_PATHS.clock, 'agy-rc-clock');
+  const reactChevronIcon = React => createReactSvg(React, 13, SVG_ICON_PATHS.chevron, 'agy-rc-chev');
 
   const ensureStyle = () => {
     let style = document.getElementById(STYLE_ID);
@@ -283,40 +401,26 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       '.agy-rc-toggle:hover{color:var(--foreground);background:var(--sidebar-muted,color-mix(in srgb,var(--secondary) 55%,transparent));}',
       '.agy-rc-chev{flex-shrink:0;opacity:.75;transition:transform .16s ease;}',
       '.agy-rc-toggle[aria-expanded="false"] .agy-rc-chev{transform:rotate(-90deg);}',
-      '.agy-rc-head-unread{display:inline-flex;align-items:center;gap:3px;font-size:10px;color:#3b82f6;font-weight:600;margin-left:2px;}',
-      '.agy-rc-head-dot{width:6px;height:6px;border-radius:999px;background:#3b82f6;display:inline-block;}',
-      '.agy-rc-gear{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--muted-foreground);cursor:pointer;opacity:0;transition:opacity .14s ease,background-color .14s ease,color .14s ease;}',
+      '.agy-rc-head-unread{display:inline-flex;align-items:center;gap:3px;font-size:10px;color:var(--primary,#3b82f6);font-weight:600;margin-left:2px;}',
+      '.agy-rc-head-dot{width:6px;height:6px;border-radius:999px;background:var(--primary,#3b82f6);display:inline-block;}',
+      '.agy-rc-gear{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--muted-foreground);cursor:pointer;transition:opacity .14s ease,background-color .14s ease,color .14s ease;}',
+      '.agy-rc-head .agy-rc-gear{opacity:0;}',
       '.agy-rc-head:hover .agy-rc-gear,.agy-rc-gear[aria-expanded="true"],.agy-rc-gear:focus-visible{opacity:1;}',
       '.agy-rc-gear:hover{color:var(--foreground);background:var(--sidebar-muted,color-mix(in srgb,var(--secondary) 65%,transparent));}',
       '.agy-rc-list{display:flex;flex-direction:column;gap:1px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;}',
       '.agy-rc-section[data-position="bottom"] .agy-rc-list{overflow-y:visible;max-height:none !important;}',
-      '.agy-rc-row{position:relative;display:flex;align-items:center;gap:6px;min-height:var(--agy-rc-row-h,32px);padding:5px var(--agy-rc-pad-r,8px) 6px var(--agy-rc-pad-l,10px);border-radius:7px;text-decoration:none;color:var(--agy-rc-title-color,var(--secondary-foreground,var(--foreground)));font-family:var(--agy-rc-title-font,inherit);font-size:var(--agy-rc-title-size,14px);font-weight:var(--agy-rc-title-weight,350);line-height:var(--agy-rc-title-lh,20px);cursor:pointer;transition:background-color .12s ease,color .12s ease;box-sizing:border-box;}',
-      '.agy-rc-row:hover,.agy-rc-row:focus-visible{background:var(--sidebar-muted,color-mix(in srgb,var(--secondary) 75%,var(--sidebar,#18181b)));color:var(--foreground);outline:none;}',
-      '.agy-rc-row[data-active="true"]{background:var(--sidebar-accent,var(--sidebar-muted,var(--secondary)));color:var(--foreground);font-weight:450;}',
+      '.agy-rc-row{position:relative;display:flex;align-items:center;gap:6px;min-height:var(--agy-rc-row-h,32px);padding:5px var(--agy-rc-pad-r,8px) 6px var(--agy-rc-pad-l,10px);border-radius:var(--agy-rc-radius,7px);text-decoration:none;color:var(--agy-rc-title-color,var(--secondary-foreground,var(--foreground)));font-family:var(--agy-rc-title-font,inherit);font-size:var(--agy-rc-title-size,14px);font-weight:var(--agy-rc-title-weight,350);line-height:var(--agy-rc-title-lh,20px);cursor:pointer;transition:background-color .12s ease,color .12s ease;box-sizing:border-box;}',
+      '.agy-rc-row:hover,.agy-rc-row:focus-visible,.agy-rc-row[data-menu-open="true"]{background:var(--sidebar-muted,color-mix(in srgb,var(--secondary) 75%,var(--sidebar,#18181b)));color:var(--foreground);outline:none;}',
+      '.agy-rc-row[data-active="true"]{background:var(--agy-rc-active-bg,var(--background,var(--sidebar-accent,var(--secondary))));box-shadow:var(--agy-rc-active-shadow,inset 0 0 0 1px var(--border,rgba(127,127,127,.22)),0 1px 2px rgba(0,0,0,.08));color:var(--foreground);font-weight:450;}',
       '.agy-rc-row[data-unread="true"]{color:var(--foreground);font-weight:420;}',
       '.agy-rc-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;}',
       '.agy-rc-proj{flex:0 0 auto;max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:1.2;padding:1.5px 5px;border-radius:4px;color:var(--muted-foreground);background:color-mix(in srgb,var(--muted-foreground) 12%,transparent);border:1px solid color-mix(in srgb,var(--border,var(--muted-foreground)) 45%,transparent);}',
       '.agy-rc-right{flex-shrink:0;display:inline-flex;align-items:center;justify-content:flex-end;gap:4px;}',
-      '.agy-rc-unread-dot{position:relative;width:16px;height:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}',
-      '.agy-rc-unread-halo{position:absolute;width:14px;height:14px;border-radius:999px;background:var(--primary,#3b82f6);opacity:.12;pointer-events:none;}',
-      '.agy-rc-unread-ping{position:absolute;width:14px;height:14px;border-radius:999px;background:var(--primary,#3b82f6);opacity:0;pointer-events:none;animation:agyRcUnreadPing 4s cubic-bezier(.22,1,.36,1) infinite;}',
-      '.agy-rc-unread-core{position:relative;width:6px;height:6px;border-radius:999px;background:var(--primary,#3b82f6);}',
-      '.agy-rc-waiting-dot{position:relative;width:16px;height:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}',
-      '.agy-rc-waiting-ping{position:absolute;width:14px;height:14px;border-radius:999px;background:#f59e0b;opacity:0;pointer-events:none;animation:agyRcUnreadPing 4s cubic-bezier(.22,1,.36,1) infinite;}',
-      '.agy-rc-waiting-core{position:relative;width:6px;height:6px;border-radius:999px;background:#f59e0b;}',
-      '.agy-rc-state-dots{display:inline-grid;place-content:center;width:16px;height:16px;grid-template-columns:repeat(2,4px);gap:2px;opacity:.75;color:var(--foreground);flex-shrink:0;}',
-      '.agy-rc-state-dot{width:4px;height:4px;border-radius:999px;background:currentColor;opacity:.2;}',
-      '.agy-rc-state-dot:nth-child(1){animation:agyRcDotTick 1.4s step-end infinite;}',
-      '.agy-rc-state-dot:nth-child(2){animation:agyRcDotTickQ3 1.4s step-end infinite;}',
-      '.agy-rc-state-dot:nth-child(3){animation:agyRcDotTickQ1 1.4s step-end infinite;}',
-      '.agy-rc-state-dot:nth-child(4){animation:agyRcDotTickQ2 1.4s step-end infinite;}',
-      '@keyframes agyRcUnreadPing{0%{transform:scale(.375);opacity:.48;}50%{transform:scale(1.25);opacity:0;}100%{transform:scale(.375);opacity:0;}}',
-      '@keyframes agyRcDotTick{0%,96.875%,100%{opacity:.2;}3.125%{opacity:.24;}6.25%{opacity:.31;}9.375%{opacity:.42;}12.5%{opacity:.56;}15.625%{opacity:.7;}18.75%{opacity:.83;}21.875%{opacity:.92;}25%{opacity:.98;}28.125%,31.25%{opacity:1;}34.375%{opacity:.99;}37.5%{opacity:.97;}40.625%{opacity:.95;}43.75%{opacity:.92;}46.875%{opacity:.89;}50%{opacity:.84;}53.125%{opacity:.79;}56.25%{opacity:.74;}59.375%{opacity:.68;}62.5%{opacity:.62;}65.625%{opacity:.56;}68.75%{opacity:.5;}71.875%{opacity:.44;}75%{opacity:.39;}78.125%{opacity:.34;}81.25%{opacity:.3;}84.375%{opacity:.27;}87.5%{opacity:.24;}90.625%{opacity:.22;}93.75%{opacity:.21;}}',
-      '@keyframes agyRcDotTickQ1{0%{opacity:.98;}3.125%,6.25%{opacity:1;}9.375%{opacity:.99;}12.5%{opacity:.97;}15.625%{opacity:.95;}18.75%{opacity:.92;}21.875%{opacity:.89;}25%{opacity:.84;}28.125%{opacity:.79;}31.25%{opacity:.74;}34.375%{opacity:.68;}37.5%{opacity:.62;}40.625%{opacity:.56;}43.75%{opacity:.5;}46.875%{opacity:.44;}50%{opacity:.39;}53.125%{opacity:.34;}56.25%{opacity:.3;}59.375%{opacity:.27;}62.5%{opacity:.24;}65.625%{opacity:.22;}68.75%{opacity:.21;}71.875%,75%{opacity:.2;}78.125%{opacity:.24;}81.25%{opacity:.31;}84.375%{opacity:.42;}87.5%{opacity:.56;}90.625%{opacity:.7;}93.75%{opacity:.83;}96.875%{opacity:.92;}100%{opacity:.98;}}',
-      '@keyframes agyRcDotTickQ2{0%{opacity:.84;}3.125%{opacity:.79;}6.25%{opacity:.74;}9.375%{opacity:.68;}12.5%{opacity:.62;}15.625%{opacity:.56;}18.75%{opacity:.5;}21.875%{opacity:.44;}25%{opacity:.39;}28.125%{opacity:.34;}31.25%{opacity:.3;}34.375%{opacity:.27;}37.5%{opacity:.24;}40.625%{opacity:.22;}43.75%{opacity:.21;}46.875%,50%{opacity:.2;}53.125%{opacity:.24;}56.25%{opacity:.31;}59.375%{opacity:.42;}62.5%{opacity:.56;}65.625%{opacity:.7;}68.75%{opacity:.83;}71.875%{opacity:.92;}75%{opacity:.98;}78.125%,81.25%{opacity:1;}84.375%{opacity:.99;}87.5%{opacity:.97;}90.625%{opacity:.95;}93.75%{opacity:.92;}96.875%{opacity:.89;}100%{opacity:.84;}}',
-      '@keyframes agyRcDotTickQ3{0%{opacity:.39;}3.125%{opacity:.34;}6.25%{opacity:.3;}9.375%{opacity:.27;}12.5%{opacity:.24;}15.625%{opacity:.22;}18.75%{opacity:.21;}21.875%,25%{opacity:.2;}28.125%{opacity:.24;}31.25%{opacity:.31;}34.375%{opacity:.42;}37.5%{opacity:.56;}40.625%{opacity:.7;}43.75%{opacity:.83;}46.875%{opacity:.92;}50%{opacity:.98;}53.125%,56.25%{opacity:1;}59.375%{opacity:.99;}62.5%{opacity:.97;}65.625%{opacity:.95;}68.75%{opacity:.92;}71.875%{opacity:.89;}75%{opacity:.84;}78.125%{opacity:.79;}81.25%{opacity:.74;}84.375%{opacity:.68;}87.5%{opacity:.62;}90.625%{opacity:.56;}93.75%{opacity:.5;}96.875%{opacity:.44;}100%{opacity:.39;}}',
-      '@media (prefers-reduced-motion:reduce){.agy-rc-state-dot,.agy-rc-unread-ping,.agy-rc-waiting-ping{animation:none !important;}.agy-rc-state-dot{opacity:.65;}}',
-      '.agy-rc-clock,.agy-rc-meta-ico{color:var(--muted-foreground);opacity:.82;flex-shrink:0;}',
+      '.agy-rc-right:empty{display:none;}',
+      '.agy-rc-fallback-dot{width:6px;height:6px;border-radius:999px;background:var(--primary,#3b82f6);display:inline-block;}',
+      '.agy-rc-fallback-dot[data-state="waiting"]{background:#f59e0b;}',
+      '.agy-rc-fallback-dot[data-state="running"]{background:currentColor;opacity:.65;}',
+      '.agy-rc-clock{color:var(--muted-foreground);opacity:.82;flex-shrink:0;}',
       '.agy-rc-time{font-size:11px;color:var(--muted-foreground);opacity:.78;font-variant-numeric:tabular-nums;}',
       '.agy-rc-more-btn{display:flex;align-items:center;width:100%;border:0;background:transparent;color:var(--muted-foreground);font-family:var(--agy-rc-title-font,inherit);font-size:12.5px;line-height:1.4;padding:4px var(--agy-rc-pad-l,10px);border-radius:7px;cursor:pointer;text-align:left;transition:background-color .12s ease,color .12s ease;}',
       '.agy-rc-more-btn:hover{color:var(--foreground);background:var(--sidebar-muted,color-mix(in srgb,var(--secondary) 55%,transparent));}',
@@ -326,35 +430,32 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       '.agy-rc-resize-bar{width:100%;height:1px;background:color-mix(in srgb,var(--border,var(--muted-foreground)) 65%,transparent);border-radius:1px;}',
       '.agy-rc-resize:hover .agy-rc-resize-bar,.agy-rc-resize[data-dragging="true"] .agy-rc-resize-bar{height:2px;background:color-mix(in srgb,var(--primary,#3b82f6) 55%,transparent);}',
       '.agy-rc-divider{height:1px;margin:4px 4px 2px;background:color-mix(in srgb,var(--border,var(--muted-foreground)) 55%,transparent);}',
-      '.agy-rc-section[data-position="bottom"] .agy-rc-divider{margin:0 4px 10px;}',
+      '.agy-rc-section[data-position="bottom"] .agy-rc-divider{margin:0 4px 6px;}',
       '.agy-rc-popover{margin:2px 2px 4px;padding:8px 10px;border-radius:10px;border:1px solid var(--border,rgba(127,127,127,.22));background:var(--card,var(--sidebar));display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--foreground);box-shadow:0 6px 20px rgba(0,0,0,.16);}',
       '.agy-rc-pop-row{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
       '.agy-rc-pop-label{font-size:11.5px;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       '.agy-rc-pop-check{accent-color:var(--primary,#3b82f6);cursor:pointer;width:14px;height:14px;flex-shrink:0;}',
       '.agy-rc-pop-select{font-size:11.5px;padding:2px 6px;border-radius:6px;border:1px solid var(--border,rgba(127,127,127,.28));background:var(--background,var(--sidebar));color:var(--foreground);cursor:pointer;}',
-      '.agy-rc-hover-card{position:fixed;z-index:9999;width:340px;max-width:calc(100vw - 24px);padding:12px 14px;border-radius:12px;border:1px solid var(--border,rgba(127,127,127,.28));background:var(--popover,var(--card,var(--sidebar,#232a2e)));color:var(--foreground);box-shadow:0 12px 32px rgba(0,0,0,.36);display:flex;flex-direction:column;gap:8px;font-family:var(--agy-rc-title-font,inherit);box-sizing:border-box;}',
-      '.agy-rc-hc-title{font-size:14px;font-weight:600;line-height:1.35;color:var(--foreground);word-break:break-word;}',
-      '.agy-rc-hc-meta{display:flex;flex-direction:column;gap:4px;}',
-      '.agy-rc-hc-meta-row{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted-foreground);line-height:1.35;}',
-      '.agy-rc-hc-sep{height:1px;background:color-mix(in srgb,var(--border,var(--muted-foreground)) 55%,transparent);margin:1px 0;}',
-      '.agy-rc-hc-prompt{font-size:13px;font-weight:500;line-height:1.45;color:var(--foreground);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;}',
-      '.agy-rc-hc-reply{font-size:12.5px;line-height:1.48;color:var(--muted-foreground);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line;word-break:break-word;}',
-      '.agy-rc-hc-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px;font-size:11.5px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;}',
-      '.agy-rc-hc-pager{display:inline-flex;align-items:center;gap:4px;}',
-      '.agy-rc-hc-nav{border:0;background:transparent;color:var(--muted-foreground);cursor:pointer;width:18px;height:18px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;padding:0;font-size:12px;}',
-      '.agy-rc-hc-nav:hover:not(:disabled){color:var(--foreground);background:color-mix(in srgb,var(--foreground) 10%,transparent);}',
-      '.agy-rc-hc-nav:disabled{opacity:.3;cursor:default;}',
-      '.agy-rc-hc-muted{font-size:12px;color:var(--muted-foreground);opacity:.8;}'
+      '.agy-rc-native-probe{position:fixed;left:-9999px;top:-9999px;width:240px;height:120px;overflow:hidden;opacity:0;pointer-events:none;}',
+      '.agy-rc-native-menu-host{position:fixed;z-index:9998;opacity:0;pointer-events:none;box-sizing:border-box;}',
+      '.agy-rc-native-menu-host[data-mode="rename"]{opacity:1;pointer-events:auto;background:var(--sidebar,#18181b);border-radius:var(--agy-rc-radius,7px);box-shadow:0 0 0 1px var(--primary,#3b82f6),0 4px 16px rgba(0,0,0,.28);overflow:hidden;}'
     ].join('\\n');
     if (style.textContent !== css) style.textContent = css;
   };
 
   const syncNativeMetrics = () => {
     try {
-      const sampleRow = document.querySelector('[data-testid="conversation-row-sidebar"]:not([aria-current="page"])')
-        || document.querySelector('[data-testid="conversation-row-sidebar"]');
-      const sampleHead = document.querySelector('[data-testid="section-header"] button')
-        || document.querySelector('[data-testid="section-header"]');
+      const nativeRows = Array.from(document.querySelectorAll('[data-testid="conversation-row-sidebar"]'))
+        .filter(el => !el.closest('[data-agy-recent-root]'));
+      const sampleRow = nativeRows.find(el => el.getAttribute('data-selected') !== 'true' && el.getAttribute('aria-current') !== 'page')
+        || nativeRows[0]
+        || null;
+      const activeRow = nativeRows.find(el => el.getAttribute('data-selected') === 'true' || el.getAttribute('aria-current') === 'page')
+        || null;
+      const sampleHead = Array.from(document.querySelectorAll('[data-testid="section-header"]'))
+        .find(el => !el.closest('[data-agy-recent-root]'));
+      const headBtn = sampleHead?.querySelector('button') || sampleHead || null;
+
       const vals = {};
       if (sampleRow) {
         const rs = getComputedStyle(sampleRow);
@@ -364,6 +465,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
         if (Number.isFinite(padLeft) && padLeft >= 4 && padLeft <= 18) vals['--agy-rc-pad-l'] = Math.round(padLeft) + 'px';
         if (Number.isFinite(padRight) && padRight >= 4 && padRight <= 18) vals['--agy-rc-pad-r'] = Math.round(padRight) + 'px';
         if (rowH >= 28 && rowH <= 38) vals['--agy-rc-row-h'] = rowH + 'px';
+        if (rs.borderRadius && rs.borderRadius !== '0px') vals['--agy-rc-radius'] = rs.borderRadius;
 
         const titleSpan = sampleRow.querySelector('span.truncate') || sampleRow;
         const ts = getComputedStyle(titleSpan);
@@ -376,8 +478,17 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
           vals['--agy-rc-title-color'] = ts.color;
         }
       }
-      if (sampleHead) {
-        const hs = getComputedStyle(sampleHead);
+      if (activeRow) {
+        const as = getComputedStyle(activeRow);
+        if (as.backgroundColor && as.backgroundColor !== 'transparent' && as.backgroundColor !== 'rgba(0, 0, 0, 0)') {
+          vals['--agy-rc-active-bg'] = as.backgroundColor;
+        }
+        if (as.boxShadow) {
+          vals['--agy-rc-active-shadow'] = as.boxShadow;
+        }
+      }
+      if (headBtn) {
+        const hs = getComputedStyle(headBtn);
         const hfs = parseFloat(hs.fontSize);
         if (Number.isFinite(hfs) && hfs >= 10 && hfs <= 14) vals['--agy-rc-head-size'] = (Math.round(hfs * 10) / 10) + 'px';
         if (hs.fontWeight) vals['--agy-rc-head-weight'] = hs.fontWeight;
@@ -388,9 +499,18 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       const sig = JSON.stringify(vals);
       if (sig === lastMetricsSig) return;
       lastMetricsSig = sig;
-      for (const [k, v] of Object.entries(vals)) {
-        document.documentElement.style.setProperty(k, v);
+      const targetStyle = mountEl?.style;
+      if (!targetStyle || typeof targetStyle.setProperty !== 'function') return;
+      const nextKeys = Object.keys(vals);
+      for (const oldKey of appliedMetricKeys) {
+        if (!Object.hasOwn(vals, oldKey)) {
+          try { targetStyle.removeProperty?.(oldKey); } catch {}
+        }
       }
+      for (const k of nextKeys) {
+        targetStyle.setProperty(k, vals[k]);
+      }
+      appliedMetricKeys = nextKeys;
     } catch {}
   };
 
@@ -427,241 +547,593 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     return DEFAULT_TOP_HEIGHT;
   };
 
-  // Hover Preview Card helpers
-  const clearHoverTimers = () => {
-    if (hoverOpenTimer) { clearTimeout(hoverOpenTimer); hoverOpenTimer = null; }
-    if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
-  };
+  // --- Dynamic Native Component Discovery (zero hardcoded minified names) ---
 
-  const removeHoverCard = () => {
-    clearHoverTimers();
-    if (hoverCardEl && hoverCardEl.parentNode) {
-      hoverCardEl.parentNode.removeChild(hoverCardEl);
+  const captureSectionHeaderFromDom = (rootNode = document) => {
+    if (nativeKit.SectionHeader) return nativeKit.SectionHeader;
+    const headers = rootNode.querySelectorAll('[data-testid="section-header"]');
+    for (const el of headers) {
+      if (rootNode === document && el.closest('[data-agy-recent-root]')) continue;
+      const start = getFiber(el)?.child;
+      const hits = walkFiber(
+        start,
+        f => (
+          f.memoizedProps &&
+          'isCollapsible' in f.memoizedProps &&
+          'isCollapsed' in f.memoizedProps &&
+          isRenderableComp(f.type) &&
+          !brokenNativeComps.has(f.type)
+        ),
+        20
+      );
+      if (hits[0]?.type) {
+        nativeKit.SectionHeader = hits[0].type;
+        nativeKit.version++;
+        return nativeKit.SectionHeader;
+      }
     }
-    hoverCardEl = null;
-    hoveredItem = null;
-    hoveredAnchor = null;
-    hoverTurnOffset = 0;
+    return null;
   };
 
-  const scheduleCloseHoverCard = () => {
-    if (hoverOpenTimer) { clearTimeout(hoverOpenTimer); hoverOpenTimer = null; }
-    if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
-    hoverCloseTimer = setTimeout(() => {
-      hoverCloseTimer = null;
-      removeHoverCard();
-    }, HOVER_CLOSE_DELAY_MS);
-  };
+  const captureRowKitFromFiber = (rowFiber, targetCid = '') => {
+    if (!rowFiber) return false;
+    let changed = false;
+    const cid = targetCid || rowFiber.memoizedProps?.cascadeId || '';
 
-  const loadPreviewForItem = item => {
-    const cacheKey = item.id + ':' + Math.floor((item.updatedAtMs || 0) / 1000);
-    if (previewCache.has(cacheKey)) return Promise.resolve(previewCache.get(cacheKey));
-    if (previewInflight.has(cacheKey)) return previewInflight.get(cacheKey);
-    if (!CFG.apiBase || !CFG.token) return Promise.resolve(null);
+    if (!nativeKit.SidebarRow && isRenderableComp(rowFiber.type) && !brokenNativeComps.has(rowFiber.type)) {
+      nativeKit.SidebarRow = rowFiber.type;
+      changed = true;
+    }
 
-    const p = fetch(
-      CFG.apiBase + '/api/preview?cid=' + encodeURIComponent(item.id) + '&token=' + encodeURIComponent(CFG.token),
-      { method: 'GET', cache: 'no-store' }
-    )
-      .then(r => (r.ok ? r.json() : null))
-      .catch(() => null)
-      .then(data => {
-        previewInflight.delete(cacheKey);
-        if (data) {
-          previewCache.set(cacheKey, data);
-          if (previewCache.size > 60) {
-            const firstKey = previewCache.keys().next().value;
-            if (firstKey !== undefined) previewCache.delete(firstKey);
+    if (cid && !nativeKit.StatusComp) {
+      const statusHits = walkFiber(
+        rowFiber,
+        f => (
+          f.memoizedProps &&
+          f.memoizedProps.cascadeId === cid &&
+          typeof f.memoizedProps.timestamp === 'string' &&
+          isRenderableComp(f.type) &&
+          !brokenNativeComps.has(f.type)
+        ),
+        MAX_SCAN_NODES
+      );
+      if (statusHits[0]?.type) {
+        nativeKit.StatusComp = statusHits[0].type;
+        changed = true;
+      }
+    }
+
+    if (cid && (!nativeKit.HoverRoot || !nativeKit.HoverTrigger || !nativeKit.HoverContent || !nativeKit.hoverDecorations)) {
+      const contentHits = walkFiber(
+        rowFiber,
+        f => (
+          f.memoizedProps &&
+          f.memoizedProps.cascadeId === cid &&
+          'sections' in f.memoizedProps &&
+          isRenderableComp(f.type)
+        ),
+        MAX_SCAN_NODES
+      );
+      const hcf = contentHits[0];
+      if (hcf?.type) {
+        if (!nativeKit.HoverContent && !brokenNativeComps.has(hcf.type)) {
+          nativeKit.HoverContent = hcf.type;
+          changed = true;
+        }
+        const sectionsEl = hcf.memoizedProps?.sections;
+        if (sectionsEl?.type && !brokenNativeComps.has(sectionsEl.type)) {
+          if (!nativeKit.HoverSectionsComp) {
+            nativeKit.HoverSectionsComp = sectionsEl.type;
+            changed = true;
+          }
+          if (sectionsEl.props?.decorations && sectionsEl.props.decorations !== nativeKit.hoverDecorations) {
+            nativeKit.hoverDecorations = sectionsEl.props.decorations;
+            changed = true;
           }
         }
-        return data;
-      });
-    previewInflight.set(cacheKey, p);
-    return p;
-  };
-
-  const positionHoverCard = (card, anchor) => {
-    if (!card || !anchor || !anchor.isConnected) return;
-    const rect = anchor.getBoundingClientRect();
-    const sidebar = anchor.closest('[role="navigation"][aria-label="Sidebar"],aside,[data-testid="sidebar"]');
-    const sidebarRect = sidebar?.getBoundingClientRect?.() || rect;
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
-    const cardW = card.offsetWidth || 340;
-    const cardH = card.offsetHeight || 180;
-
-    let left = Math.round(sidebarRect.right + 8);
-    if (left + cardW > vw - 12) {
-      left = Math.max(12, Math.round(rect.left - cardW - 8));
-    }
-    let top = Math.round(rect.top - 6);
-    if (top + cardH > vh - 12) {
-      top = Math.max(12, vh - cardH - 12);
-    }
-    if (top < 12) top = 12;
-    card.style.left = left + 'px';
-    card.style.top = top + 'px';
-  };
-
-  const renderHoverCardContent = (item, anchor, previewData, loading = false) => {
-    if (disposed || !hoveredItem || hoveredItem.id !== item.id) return;
-    if (!hoverCardEl) {
-      hoverCardEl = document.createElement('div');
-      hoverCardEl.className = 'agy-rc-hover-card';
-      hoverCardEl.setAttribute('data-agy-recent-root', 'hover-card');
-      hoverCardEl.setAttribute('data-testid', 'agy-rc-hover-card');
-      hoverCardEl.addEventListener('pointerenter', () => {
-        if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
-      });
-      hoverCardEl.addEventListener('pointerleave', () => scheduleCloseHoverCard());
-      document.body.appendChild(hoverCardEl);
-    }
-
-    while (hoverCardEl.firstChild) hoverCardEl.removeChild(hoverCardEl.firstChild);
-
-    const titleEl = document.createElement('div');
-    titleEl.className = 'agy-rc-hc-title';
-    titleEl.textContent = item.title;
-    hoverCardEl.appendChild(titleEl);
-
-    const metaWrap = document.createElement('div');
-    metaWrap.className = 'agy-rc-hc-meta';
-
-    if (item.projectName) {
-      const projRow = document.createElement('div');
-      projRow.className = 'agy-rc-hc-meta-row';
-      projRow.appendChild(iconFolder(13));
-      const span = document.createElement('span');
-      span.textContent = item.projectName;
-      projRow.appendChild(span);
-      metaWrap.appendChild(projRow);
-    }
-
-    const updatedText = formatClockDate(item.updatedAtMs);
-    if (updatedText) {
-      const timeRow = document.createElement('div');
-      timeRow.className = 'agy-rc-hc-meta-row';
-      timeRow.appendChild(iconClock(13));
-      const span = document.createElement('span');
-      span.textContent = t('updatedAt') + ' ' + updatedText;
-      timeRow.appendChild(span);
-      metaWrap.appendChild(timeRow);
-    }
-    hoverCardEl.appendChild(metaWrap);
-
-    const sep = document.createElement('div');
-    sep.className = 'agy-rc-hc-sep';
-    hoverCardEl.appendChild(sep);
-
-    if (loading) {
-      const ld = document.createElement('div');
-      ld.className = 'agy-rc-hc-muted';
-      ld.textContent = t('previewLoading');
-      hoverCardEl.appendChild(ld);
-    } else if (previewData?.available && Array.isArray(previewData.turns) && previewData.turns.length) {
-      const turns = previewData.turns;
-      const idx = Math.max(0, Math.min(turns.length - 1, turns.length - 1 - hoverTurnOffset));
-      const turn = turns[idx];
-      if (turn.prompt) {
-        const pEl = document.createElement('div');
-        pEl.className = 'agy-rc-hc-prompt';
-        pEl.textContent = turn.prompt;
-        hoverCardEl.appendChild(pEl);
-      }
-      if (turn.reply) {
-        const rEl = document.createElement('div');
-        rEl.className = 'agy-rc-hc-reply';
-        rEl.textContent = turn.reply;
-        hoverCardEl.appendChild(rEl);
-      }
-
-      const foot = document.createElement('div');
-      foot.className = 'agy-rc-hc-foot';
-
-      const pager = document.createElement('div');
-      pager.className = 'agy-rc-hc-pager';
-      if (turns.length > 1) {
-        const prevBtn = document.createElement('button');
-        prevBtn.type = 'button';
-        prevBtn.className = 'agy-rc-hc-nav';
-        prevBtn.textContent = '‹';
-        prevBtn.disabled = idx <= 0;
-        prevBtn.addEventListener('click', ev => {
-          ev.stopPropagation();
-          if (idx > 0) {
-            hoverTurnOffset = turns.length - 1 - (idx - 1);
-            renderHoverCardContent(item, anchor, previewData, false);
+        for (let p = hcf.return; p && p !== rowFiber; p = p.return) {
+          if (p.memoizedProps && 'scrollSuppression' in p.memoizedProps && 'disabled' in p.memoizedProps && isRenderableComp(p.type)) {
+            if (!nativeKit.HoverRoot && !brokenNativeComps.has(p.type)) {
+              nativeKit.HoverRoot = p.type;
+              changed = true;
+            }
+            if (!nativeKit.scrollSuppression && p.memoizedProps.scrollSuppression) {
+              nativeKit.scrollSuppression = p.memoizedProps.scrollSuppression;
+            }
+            if (!nativeKit.HoverTrigger) {
+              const trigHits = walkFiber(
+                p,
+                f => {
+                  if (!f.memoizedProps || f.memoizedProps.asChild !== true) return false;
+                  if (!isRenderableComp(f.type) || brokenNativeComps.has(f.type)) return false;
+                  const tid = String(f.memoizedProps['data-testid'] || '');
+                  if (tid.includes('kebab') || tid.includes('menu')) return false;
+                  return true;
+                },
+                35
+              );
+              if (trigHits[0]?.type) {
+                nativeKit.HoverTrigger = trigHits[0].type;
+                changed = true;
+              }
+            }
+            break;
           }
-        });
-        pager.appendChild(prevBtn);
+        }
       }
-      const counter = document.createElement('span');
-      counter.textContent = turn.index + ' / ' + turn.total;
-      pager.appendChild(counter);
-      if (turns.length > 1) {
-        const nextBtn = document.createElement('button');
-        nextBtn.type = 'button';
-        nextBtn.className = 'agy-rc-hc-nav';
-        nextBtn.textContent = '›';
-        nextBtn.disabled = idx >= turns.length - 1;
-        nextBtn.addEventListener('click', ev => {
-          ev.stopPropagation();
-          if (idx < turns.length - 1) {
-            hoverTurnOffset = turns.length - 1 - (idx + 1);
-            renderHoverCardContent(item, anchor, previewData, false);
-          }
-        });
-        pager.appendChild(nextBtn);
-      }
-      foot.appendChild(pager);
-
-      const turnTime = document.createElement('span');
-      turnTime.textContent = formatClockDate(turn.atMs || item.updatedAtMs);
-      foot.appendChild(turnTime);
-      hoverCardEl.appendChild(foot);
-    } else {
-      const empty = document.createElement('div');
-      empty.className = 'agy-rc-hc-muted';
-      empty.textContent = t('previewEmpty');
-      hoverCardEl.appendChild(empty);
     }
 
-    positionHoverCard(hoverCardEl, anchor);
+    if (changed) nativeKit.version++;
+    return changed;
   };
 
-  const scheduleOpenHoverCard = (item, anchor) => {
-    if (disposed || !currentSettings.showHoverPreview) return;
-    if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
-    if (hoveredItem && hoveredItem.id === item.id && hoverCardEl && hoverCardEl.isConnected) {
-      hoveredAnchor = anchor;
-      positionHoverCard(hoverCardEl, anchor);
+  const hasProbeRowComponents = () => Boolean(
+    nativeKit.SidebarRow &&
+    nativeKit.StatusComp &&
+    nativeKit.HoverRoot &&
+    nativeKit.HoverTrigger &&
+    nativeKit.HoverContent
+  );
+
+  const captureRowKitFromDom = (rootNode = document, targetCid = '') => {
+    if (rootNode === document && !targetCid && isNativeKitComplete()) return true;
+    const rows = rootNode.querySelectorAll('[data-testid="conversation-row-sidebar"]');
+    let scanned = 0;
+    for (const el of rows) {
+      if (rootNode === document && el.closest('[data-agy-recent-root]')) continue;
+      if (++scanned > MAX_ROW_SCANS) break;
+      for (let f = getFiber(el), i = 0; i < 16 && f; i++, f = f.return) {
+        const p = f.memoizedProps;
+        if (
+          p &&
+          typeof p.cascadeId === 'string' &&
+          (!targetCid || p.cascadeId === targetCid) &&
+          p.surface === 'sidebar' &&
+          isRenderableComp(f.type)
+        ) {
+          captureRowKitFromFiber(f, p.cascadeId);
+          if (isNativeKitComplete() || (rootNode !== document && targetCid && hasProbeRowComponents())) {
+            return true;
+          }
+          break;
+        }
+      }
+    }
+    return isNativeKitComplete();
+  };
+
+  const captureTitlebarMenuFromDom = () => {
+    if (nativeKit.TitlebarMenu) return nativeKit.TitlebarMenu;
+    const btn = document.querySelector('[data-testid="titlebar-more-actions"]');
+    if (!btn) return null;
+    for (let f = getFiber(btn), i = 0; i < 16 && f; i++, f = f.return) {
+      const p = f.memoizedProps;
+      if (
+        p &&
+        typeof p.cascadeId === 'string' &&
+        isRenderableComp(f.type)
+      ) {
+        nativeKit.TitlebarMenu = f.type;
+        return nativeKit.TitlebarMenu;
+      }
+    }
+    return null;
+  };
+
+  const isNativeKitComplete = () => Boolean(
+    nativeKit.SectionHeader &&
+    nativeKit.SidebarRow &&
+    nativeKit.StatusComp &&
+    nativeKit.HoverRoot &&
+    nativeKit.HoverTrigger &&
+    nativeKit.HoverContent
+  );
+
+  const canRetryProbe = () => (
+    nativeKit.probeAttempts < MAX_PROBE_ATTEMPTS &&
+    (nativeKit.probeAttempts === 0 || (Date.now() - nativeKit.lastProbeAt) >= PROBE_RETRY_COOLDOWN_MS)
+  );
+
+  const probeNativeKitAsync = async sampleCid => {
+    captureSectionHeaderFromDom(document);
+    captureRowKitFromDom(document);
+    if (isNativeKitComplete() || !sampleCid) return nativeKit;
+    if (nativeKitProbePromise) return nativeKitProbePromise;
+    if (!canRetryProbe()) return nativeKit;
+
+    const convList = document.querySelector('[data-testid="conversation-list-sidebar"]');
+    const React = globalThis.React;
+    const ReactDOM = globalThis.ReactDOM;
+    if (!convList || !React?.createElement || typeof ReactDOM?.createRoot !== 'function') {
+      return nativeKit;
+    }
+
+    let listComp = null;
+    for (let f = getFiber(convList), i = 0; i < 12 && f; i++, f = f.return) {
+      const p = f.memoizedProps;
+      if (typeof f.type === 'function' && Array.isArray(p?.items) && p?.surface === 'sidebar') {
+        listComp = f.type;
+        break;
+      }
+    }
+    if (!listComp) return nativeKit;
+
+    const providers = getProviders(convList);
+    if (!providers.length) return nativeKit;
+
+    nativeKit.probeAttempts++;
+    nativeKit.lastProbeAt = Date.now();
+    const prevVersion = nativeKit.version;
+
+    const probeTask = Promise.resolve().then(async () => {
+      let probeHost = null;
+      let probeRoot = null;
+      try {
+        probeHost = document.createElement('div');
+        probeHost.className = 'agy-rc-native-probe';
+        probeHost.setAttribute('data-agy-recent-root', 'native-probe');
+        document.body.appendChild(probeHost);
+        probeRoot = ReactDOM.createRoot(probeHost);
+
+        const probeItems = [];
+        if (!nativeKit.SectionHeader) {
+          probeItems.push({
+            type: 'section-header',
+            id: 'agy-rc-probe-sec',
+            sectionId: 'agy-rc-probe-sec',
+            title: 'Recent',
+            isCollapsed: false,
+            isCollapsible: true,
+            collapseId: 'agy-rc-probe-sec'
+          });
+        }
+        probeItems.push({
+          type: 'row',
+          id: 'agy-rc-probe-row-' + sampleCid,
+          cascadeId: sampleCid
+        });
+
+        const probeContent = wrapBoundary(
+          React,
+          'probe-b',
+          wrapWithProviders(
+            React,
+            React.createElement(listComp, { items: probeItems, surface: 'sidebar' }),
+            providers
+          ),
+          null
+        );
+        const doRender = () => {
+          probeRoot.render(probeContent);
+        };
+        if (typeof ReactDOM.flushSync === 'function') ReactDOM.flushSync(doRender);
+        else doRender();
+
+        captureSectionHeaderFromDom(probeHost);
+        let foundComplete = captureRowKitFromDom(probeHost, sampleCid);
+        for (let attempt = 0; attempt < PROBE_MAX_RETRIES && !foundComplete && !disposed; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, PROBE_RETRY_DELAY_MS));
+          captureSectionHeaderFromDom(probeHost);
+          foundComplete = captureRowKitFromDom(probeHost, sampleCid);
+        }
+      } catch {} finally {
+        unmountTempHost(probeRoot, probeHost);
+        if (nativeKitProbePromise === probeTask) nativeKitProbePromise = null;
+      }
+
+      if (!disposed && nativeKit.version !== prevVersion) {
+        render(true);
+      }
+      return nativeKit;
+    });
+
+    nativeKitProbePromise = probeTask;
+    return probeTask;
+  };
+
+  // --- Native Right-Click Conversation Menu ---
+
+  const findRowByCid = cid => {
+    if (!mountEl) return null;
+    const rows = mountEl.querySelectorAll('[data-conversation-id]');
+    for (const el of rows) {
+      if (el.getAttribute('data-conversation-id') === cid) return el;
+    }
+    return null;
+  };
+
+  const unmountTempHost = (root, host) => {
+    try { root?.unmount?.(); } catch {}
+    if (host && host.parentNode) {
+      host.parentNode.removeChild(host);
+    }
+  };
+
+  const closeNativeMenu = (skipRender = false) => {
+    nativeMenuReqSeq++;
+    const hadPending = Boolean(pendingMenuCid);
+    pendingMenuCid = '';
+    const state = activeNativeMenu;
+    activeNativeMenu = null;
+    if (state) {
+      if (state.watchTimer) {
+        clearInterval(state.watchTimer);
+        state.watchTimer = null;
+      }
+      unmountTempHost(state.root, state.host);
+    }
+    if (!skipRender && !disposed && (state || hadPending)) {
+      render(true);
+    }
+  };
+
+  const openNativeConversationMenu = async (item, rowEl, clientX, clientY) => {
+    if (disposed || !item?.id) return;
+    if (quickSettingsOpen) {
+      quickSettingsOpen = false;
+    }
+    closeNativeMenu(true);
+    const seq = ++nativeMenuReqSeq;
+    pendingMenuCid = item.id;
+    render(true);
+    const isStale = () => disposed || seq !== nativeMenuReqSeq;
+
+    const finishFailed = () => {
+      if (seq === nativeMenuReqSeq) {
+        pendingMenuCid = '';
+        if (!disposed) render(true);
+      }
+    };
+
+    const React = globalThis.React;
+    const ReactDOM = globalThis.ReactDOM;
+    if (!React?.createElement || typeof ReactDOM?.createRoot !== 'function') {
+      finishFailed();
       return;
     }
-    if (hoverOpenTimer) clearTimeout(hoverOpenTimer);
-    hoverOpenTimer = setTimeout(() => {
-      hoverOpenTimer = null;
-      if (disposed || !anchor.isConnected || !currentSettings.showHoverPreview) return;
-      hoveredItem = item;
-      hoveredAnchor = anchor;
-      hoverTurnOffset = 0;
-      const cacheKey = item.id + ':' + Math.floor((item.updatedAtMs || 0) / 1000);
-      if (previewCache.has(cacheKey)) {
-        renderHoverCardContent(item, anchor, previewCache.get(cacheKey), false);
+
+    const existingDialogs = new Set(document.querySelectorAll(DIALOG_SELECTOR));
+    const existingMenus = new Set(document.querySelectorAll('[role="menu"]'));
+    const initialRowRect = rowEl?.getBoundingClientRect?.() || null;
+
+    const mountAndTrigger = async (Comp, props, sourceEl, triggerSelector) => {
+      const providers = getProviders(sourceEl);
+      if (!providers.length) return null;
+      let host = null;
+      let root = null;
+      try {
+        host = document.createElement('div');
+        host.className = 'agy-rc-native-menu-host';
+        host.setAttribute('data-agy-recent-root', 'native-menu');
+        host.setAttribute('data-testid', 'agy-rc-native-menu-host');
+        host.setAttribute('data-mode', 'anchor');
+        const hostW = Math.max(180, Math.round(initialRowRect?.width || 220));
+        const hostH = Math.max(28, Math.round(initialRowRect?.height || 32));
+        host.style.width = hostW + 'px';
+        host.style.height = hostH + 'px';
+        host.style.left = Math.round(clientX) + 'px';
+        host.style.top = Math.round(clientY) + 'px';
+        document.body.appendChild(host);
+
+        root = ReactDOM.createRoot(host);
+        const menuContent = wrapBoundary(
+          React,
+          'menu-b',
+          wrapWithProviders(React, React.createElement(Comp, props), providers),
+          null
+        );
+        const doRender = () => {
+          root.render(menuContent);
+        };
+        if (typeof ReactDOM.flushSync === 'function') ReactDOM.flushSync(doRender);
+        else doRender();
+
+        let trigger = host.querySelector(triggerSelector);
+        if (!trigger) {
+          await new Promise(resolve => setTimeout(resolve, TRIGGER_WAIT_MS));
+          if (isStale()) {
+            unmountTempHost(root, host);
+            return null;
+          }
+          trigger = host.querySelector(triggerSelector);
+        }
+        if (!trigger || isStale()) {
+          unmountTempHost(root, host);
+          return null;
+        }
+
+        const hostRect = host.getBoundingClientRect();
+        const btnRect = trigger.getBoundingClientRect();
+        if (btnRect.width > 0 && btnRect.height > 0) {
+          const dx = btnRect.left - hostRect.left;
+          const dy = btnRect.bottom - hostRect.top;
+          host.style.left = Math.round(clientX - dx) + 'px';
+          host.style.top = Math.round(clientY - dy) + 'px';
+        }
+
+        trigger.click();
+        return { host, root };
+      } catch {
+        unmountTempHost(root, host);
+        return null;
+      }
+    };
+
+    if (!nativeKit.SidebarRow) {
+      await probeNativeKitAsync(item.id);
+    }
+    if (isStale()) return;
+
+    let mounted = null;
+    const convList = document.querySelector('[data-testid="conversation-list-sidebar"]') || getPageSource();
+    if (nativeKit.SidebarRow) {
+      mounted = await mountAndTrigger(
+        nativeKit.SidebarRow,
+        { cascadeId: item.id, surface: 'sidebar', isDragActive: true },
+        convList,
+        '[data-testid="conversation-kebab"]'
+      );
+    }
+
+    if (!mounted && !isStale()) {
+      const titlebarComp = captureTitlebarMenuFromDom();
+      const titlebarSource = document.querySelector('[data-testid="titlebar-more-actions"]') || convList;
+      if (titlebarComp) {
+        mounted = await mountAndTrigger(
+          titlebarComp,
+          { cascadeId: item.id },
+          titlebarSource,
+          '[data-testid="titlebar-more-actions"]'
+        );
+      }
+    }
+
+    if (!mounted || isStale()) {
+      if (mounted) unmountTempHost(mounted.root, mounted.host);
+      finishFailed();
+      return;
+    }
+
+    pendingMenuCid = '';
+    const state = {
+      cid: item.id,
+      host: mounted.host,
+      root: mounted.root,
+      seenOpen: false,
+      inlineEditing: false,
+      trackedDialog: null,
+      lastRenameRectSig: '',
+      idleTicks: 0,
+      watchTimer: null
+    };
+    activeNativeMenu = state;
+
+    const syncRenameHostRect = () => {
+      const targetRow = findRowByCid(state.cid);
+      if (!targetRow || !targetRow.isConnected || (mountEl && !mountEl.contains(targetRow))) {
+        closeNativeMenu();
+        return false;
+      }
+      const rr = targetRow.getBoundingClientRect?.();
+      if (!rr || rr.width <= 0 || rr.height <= 0) {
+        closeNativeMenu();
+        return false;
+      }
+      const isTopMode = currentSettings.position === 'top';
+      if (isTopMode) {
+        const listEl = mountEl?.querySelector('[data-testid="agy-rc-list"]');
+        const lr = listEl?.getBoundingClientRect?.();
+        if (lr && lr.height > 0 && (rr.bottom <= lr.top || rr.top >= lr.bottom)) {
+          state.host.style.visibility = 'hidden';
+          state.host.style.pointerEvents = 'none';
+          return true;
+        }
+      }
+      state.host.style.visibility = '';
+      state.host.style.pointerEvents = '';
+      const l = Math.round(rr.left) + 'px';
+      const tp = Math.round(rr.top) + 'px';
+      const w = Math.round(rr.width) + 'px';
+      const h = Math.round(rr.height) + 'px';
+      const rSig = l + ',' + tp + ',' + w + ',' + h;
+      if (rSig === state.lastRenameRectSig) return true;
+      state.lastRenameRectSig = rSig;
+      state.host.style.left = l;
+      state.host.style.top = tp;
+      state.host.style.width = w;
+      state.host.style.height = h;
+      return true;
+    };
+
+    const isRelevantOverlay = (el, preExisting) => {
+      if (preExisting.has(el) || !isElementVisible(el)) return false;
+      const owned = isOwnedByTempRoot(el, state.host);
+      if (owned === true) return true;
+      if (owned === false) return false;
+      return true;
+    };
+
+    state.watchTimer = setInterval(() => {
+      if (disposed || activeNativeMenu !== state) {
+        clearInterval(state.watchTimer);
+        state.watchTimer = null;
         return;
       }
-      renderHoverCardContent(item, anchor, null, true);
-      void loadPreviewForItem(item).then(data => {
-        if (!disposed && hoveredItem && hoveredItem.id === item.id && hoveredAnchor === anchor) {
-          renderHoverCardContent(item, anchor, data, false);
+
+      const renameInput = state.host.querySelector('input, textarea');
+      if (renameInput) {
+        state.seenOpen = true;
+        state.idleTicks = 0;
+        if (!syncRenameHostRect()) return;
+        if (!state.inlineEditing) {
+          state.inlineEditing = true;
+          state.host.setAttribute('data-mode', 'rename');
+          try {
+            if (document.activeElement !== renameInput) {
+              renameInput.focus();
+              if (typeof renameInput.select === 'function') renameInput.select();
+            }
+          } catch {}
         }
+        return;
+      }
+
+      if (state.inlineEditing) {
+        state.inlineEditing = false;
+        state.lastRenameRectSig = '';
+        state.host.style.visibility = '';
+        state.host.style.pointerEvents = '';
+        state.host.setAttribute('data-mode', 'anchor');
+        state.idleTicks = 0;
+      }
+
+      const hasMenu = Array.from(document.querySelectorAll('[role="menu"]'))
+        .some(el => isRelevantOverlay(el, existingMenus));
+      if (hasMenu) {
+        state.seenOpen = true;
+        state.idleTicks = 0;
+        return;
+      }
+
+      if (state.trackedDialog) {
+        if (isElementVisible(state.trackedDialog)) {
+          state.seenOpen = true;
+          state.idleTicks = 0;
+          return;
+        }
+        state.trackedDialog = null;
+      }
+
+      const dialogCandidates = Array.from(document.querySelectorAll(DIALOG_SELECTOR))
+        .filter(el => !existingDialogs.has(el) && isElementVisible(el));
+      const matchedDialog = dialogCandidates.find(el => {
+        const owned = isOwnedByTempRoot(el, state.host);
+        if (owned === true) return true;
+        if (owned === false) return false;
+        return state.idleTicks < MENU_CLOSE_GRACE_TICKS;
       });
-    }, HOVER_OPEN_DELAY_MS);
+      if (matchedDialog) {
+        state.trackedDialog = matchedDialog;
+        state.seenOpen = true;
+        state.idleTicks = 0;
+        return;
+      }
+
+      state.idleTicks++;
+      const threshold = state.seenOpen ? MENU_IDLE_CLOSE_TICKS : MENU_OPEN_TIMEOUT_TICKS;
+      if (state.idleTicks >= threshold) {
+        closeNativeMenu();
+      }
+    }, MENU_WATCH_MS);
   };
+
+  // --- Settings & Navigation ---
 
   const persistSettingsPatch = async patch => {
     currentSettings = { ...currentSettings, ...patch };
+    currentSettingsSig = '';
     lastRenderSig = '';
-    scheduleRender(true);
+    render(true);
     if (!CFG.apiBase || !CFG.token) return;
     try {
       const res = await fetch(CFG.apiBase + '/api/settings?token=' + encodeURIComponent(CFG.token), {
@@ -674,14 +1146,15 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
         if (data?.settings) {
           currentSettings = { ...currentSettings, ...data.settings };
           lastRenderSig = '';
-          scheduleRender(true);
+          render(true);
         }
       }
     } catch {}
   };
 
-  const applySettingsIfChanged = next => {
+  const applySettingsIfChanged = (next, sig = '') => {
     if (!next || typeof next !== 'object') return false;
+    if (sig) currentSettingsSig = String(sig);
     let changed = false;
     for (const [k, v] of Object.entries(next)) {
       if (currentSettings[k] !== v) {
@@ -690,7 +1163,6 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       }
     }
     if (!changed) return false;
-    if (next.showHoverPreview === false) removeHoverCard();
     currentSettings = { ...currentSettings, ...next };
     lastRenderSig = '';
     render(true);
@@ -714,7 +1186,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
   };
 
   const navigateToConversation = async (id, projectId = '') => {
-    removeHoverCard();
+    closeNativeMenu(true);
     const r = getRouter();
     if (typeof r?.navigate === 'function') {
       try {
@@ -732,15 +1204,15 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     globalThis.location?.assign?.('/c/' + encodeURIComponent(id));
   };
 
-  const readRecentData = () => {
-    const st = getStore()?.getState?.();
+  const readRecentData = (storeArg, pmsArg) => {
+    const st = (storeArg || getStore())?.getState?.();
     const summaries = st?.trajectorySummaries?.summaries;
     if (!summaries || typeof summaries !== 'object') {
       return { items: [], totalCount: 0, cappedCount: 0, hasMore: false, canCollapseMore: false };
     }
     const sidebarProjects = st?.sidebarProjects?.projects || [];
     const pmsProjects = (() => {
-      try { return getProjectService()?.projectsStateProvider?.getState?.() || []; }
+      try { return (pmsArg !== undefined ? pmsArg : getProjectService())?.projectsStateProvider?.getState?.() || []; }
       catch { return []; }
     })();
     const storeProjects = st?.projects?.projects || st?.workspaces?.workspaces || {};
@@ -762,125 +1234,656 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
   };
 
   const unmountSection = () => {
-    removeHoverCard();
+    if (activeResizeCancel) {
+      try { activeResizeCancel(); } catch {}
+      activeResizeCancel = null;
+    }
+    closeNativeMenu(true);
+    if (sectionRoot) {
+      try { sectionRoot.unmount(); } catch {}
+      sectionRoot = null;
+    }
     if (mountEl && mountEl.parentNode) {
       mountEl.parentNode.removeChild(mountEl);
     }
     mountEl = null;
-    listContainerEl = null;
+    appliedMetricKeys = [];
+    lastMetricsSig = '';
     lastRenderSig = '';
     lastSummariesRef = null;
   };
 
-  const attachResizeBehavior = (handleEl, listEl) => {
-    handleEl.addEventListener('pointerdown', ev => {
-      if (ev.button !== 0) return;
-      ev.preventDefault();
-      removeHoverCard();
-      handleEl.setAttribute('data-dragging', 'true');
-      const startY = ev.clientY;
-      const startHeight = listEl.getBoundingClientRect().height || listMaxHeight;
-      const onMove = moveEv => {
-        const next = Math.max(MIN_LIST_HEIGHT, Math.min(MAX_LIST_HEIGHT, Math.round(startHeight + (moveEv.clientY - startY))));
-        hasCustomHeight = true;
-        listMaxHeight = next;
-        listEl.style.maxHeight = next + 'px';
-      };
-      const onUp = () => {
-        handleEl.removeAttribute('data-dragging');
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
+  const startResizeDrag = (ev, handleEl) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    if (activeResizeCancel) {
+      try { activeResizeCancel(); } catch {}
+      activeResizeCancel = null;
+    }
+    const listEl = mountEl?.querySelector('[data-testid="agy-rc-list"]');
+    if (!listEl) return;
+    handleEl.setAttribute('data-dragging', 'true');
+    const startY = ev.clientY;
+    const startHeight = listEl.getBoundingClientRect().height || listMaxHeight;
+    const cleanup = persist => {
+      handleEl.removeAttribute('data-dragging');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (activeResizeCancel === cancelFn) activeResizeCancel = null;
+      if (persist) {
         try { globalThis.localStorage?.setItem(HEIGHT_STORAGE_KEY, String(listMaxHeight)); } catch {}
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-    });
+      }
+    };
+    const onMove = moveEv => {
+      const next = Math.max(MIN_LIST_HEIGHT, Math.min(MAX_LIST_HEIGHT, Math.round(startHeight + (moveEv.clientY - startY))));
+      hasCustomHeight = true;
+      listMaxHeight = next;
+      listEl.style.maxHeight = next + 'px';
+    };
+    const onUp = () => cleanup(true);
+    const cancelFn = () => cleanup(false);
+    activeResizeCancel = cancelFn;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
-  const buildQuickSettingsPopover = () => {
-    const pop = document.createElement('div');
-    pop.className = 'agy-rc-popover';
-    pop.setAttribute('data-testid', 'agy-rc-quick-settings');
+  // --- Single Persistent React Root Renderer (Native SectionHeader + Status + HoverCard) ---
 
-    const addSelectRow = (labelText, value, options, onChange) => {
-      const row = document.createElement('div');
-      row.className = 'agy-rc-pop-row';
-      const label = document.createElement('span');
-      label.className = 'agy-rc-pop-label';
-      label.textContent = labelText;
-      const sel = document.createElement('select');
-      sel.className = 'agy-rc-pop-select';
-      for (const opt of options) {
-        const o = document.createElement('option');
-        o.value = String(opt.value);
-        o.textContent = opt.label;
-        if (opt.value === value) o.selected = true;
-        sel.appendChild(o);
+  const buildReactQuickSettings = React => {
+    const addSelectRow = (key, labelText, value, options, onChange) => React.createElement(
+      'div',
+      { key, className: 'agy-rc-pop-row' },
+      React.createElement('span', { className: 'agy-rc-pop-label' }, labelText),
+      React.createElement(
+        'select',
+        {
+          className: 'agy-rc-pop-select',
+          value: String(value),
+          onChange: ev => onChange(ev.target.value)
+        },
+        options.map(opt => React.createElement('option', { key: String(opt.value), value: String(opt.value) }, opt.label))
+      )
+    );
+
+    const addCheckRow = (key, labelText, checked, onChange) => React.createElement(
+      'label',
+      { key, className: 'agy-rc-pop-row', style: { cursor: 'pointer' } },
+      React.createElement('span', { className: 'agy-rc-pop-label' }, labelText),
+      React.createElement('input', {
+        type: 'checkbox',
+        className: 'agy-rc-pop-check',
+        checked: Boolean(checked),
+        onChange: ev => onChange(ev.target.checked)
+      })
+    );
+
+    return React.createElement(
+      'div',
+      { key: 'popover', className: 'agy-rc-popover', 'data-testid': 'agy-rc-quick-settings' },
+      addSelectRow(
+        'position',
+        t('settingPosition'),
+        currentSettings.position === 'top' ? 'top' : 'bottom',
+        [
+          { value: 'bottom', label: t('positionBottom') },
+          { value: 'top', label: t('positionTop') }
+        ],
+        val => { void persistSettingsPatch({ position: val }); }
+      ),
+      addSelectRow(
+        'defaultLimit',
+        t('settingDefaultLimit'),
+        currentSettings.defaultLimit,
+        [5, 10, 15, 20, 30].map(n => ({ value: n, label: t('itemsCount', { n }) })),
+        val => { void persistSettingsPatch({ defaultLimit: Number(val) }); }
+      ),
+      addSelectRow(
+        'maxExpanded',
+        t('settingMaxExpanded'),
+        currentSettings.maxExpandedLimit,
+        [25, 50, 100].map(n => ({ value: n, label: t('itemsCount', { n }) })),
+        val => { void persistSettingsPatch({ maxExpandedLimit: Number(val) }); }
+      ),
+      addCheckRow('showProjectBadge', t('settingShowProjectBadge'), currentSettings.showProjectBadge, checked => {
+        void persistSettingsPatch({ showProjectBadge: checked });
+      }),
+      addCheckRow('showHoverPreview', t('settingShowHoverPreview'), currentSettings.showHoverPreview, checked => {
+        void persistSettingsPatch({ showHoverPreview: checked });
+      }),
+      addCheckRow('includeScheduled', t('settingIncludeScheduled'), currentSettings.includeScheduled, checked => {
+        void persistSettingsPatch({ includeScheduled: checked });
+      }),
+      addCheckRow('includePinned', t('settingIncludePinned'), currentSettings.includePinned, checked => {
+        void persistSettingsPatch({ includePinned: checked });
+      }),
+      addCheckRow('showRelativeTime', t('settingShowRelativeTime'), currentSettings.showRelativeTime, checked => {
+        void persistSettingsPatch({ showRelativeTime: checked });
+      })
+    );
+  };
+
+  let cachedBoundaryReact = null;
+  let cachedErrorBoundaryClass = null;
+  const getErrorBoundary = React => {
+    if (!React || typeof React.Component !== 'function') return null;
+    if (cachedBoundaryReact === React && cachedErrorBoundaryClass) {
+      return cachedErrorBoundaryClass;
+    }
+    class NativeErrorBoundary extends React.Component {
+      constructor(props) {
+        super(props);
+        this.state = { hasError: false };
       }
-      sel.addEventListener('change', () => onChange(sel.value));
-      row.appendChild(label);
-      row.appendChild(sel);
-      pop.appendChild(row);
+      static getDerivedStateFromError() {
+        return { hasError: true };
+      }
+      componentDidCatch() {
+        if (typeof this.props.onError === 'function') {
+          try { this.props.onError(); } catch {}
+        }
+      }
+      render() {
+        if (this.state && this.state.hasError) {
+          return this.props.fallback !== undefined ? this.props.fallback : null;
+        }
+        return this.props.children;
+      }
+    }
+    cachedBoundaryReact = React;
+    cachedErrorBoundaryClass = NativeErrorBoundary;
+    return NativeErrorBoundary;
+  };
+
+  const wrapBoundary = (React, key, element, fallback, onError) => {
+    const Boundary = getErrorBoundary(React);
+    if (!Boundary) return element;
+    return React.createElement(Boundary, { key, fallback, onError }, element);
+  };
+
+  const buildFallbackRowStatus = (React, item) => {
+    const nodes = [];
+    if (item.waiting) {
+      nodes.push(React.createElement('span', { key: 'wait', className: 'agy-rc-fallback-dot', 'data-state': 'waiting', 'aria-label': t('waiting') }));
+    } else if (item.running) {
+      nodes.push(React.createElement('span', { key: 'run', className: 'agy-rc-fallback-dot', 'data-state': 'running', 'aria-label': t('running') }));
+    } else {
+      if (item.isScheduled) nodes.push(React.createElement('span', { key: 'sched' }, reactClockIcon(React, 14)));
+      if (item.unread) {
+        nodes.push(React.createElement('span', { key: 'unread', className: 'agy-rc-fallback-dot', 'data-state': 'unread', 'aria-label': t('unread') }));
+      } else if (currentSettings.showRelativeTime) {
+        const ts = formatRelativeTime(item.updatedAtMs, true);
+        if (ts) nodes.push(React.createElement('span', { key: 'time', className: 'agy-rc-time' }, ts));
+      }
+    }
+    return nodes.length ? React.createElement('span', { className: 'agy-rc-right' }, nodes) : null;
+  };
+
+  const reportNativeCompFailure = (slot, failedComp) => {
+    if (!failedComp) return;
+    const count = (compFailCounts.get(failedComp) || 0) + 1;
+    compFailCounts.set(failedComp, count);
+    if (count >= COMP_BLACKLIST_THRESHOLD) {
+      brokenNativeComps.add(failedComp);
+      if (slot === 'HoverAll') {
+        nativeKit.HoverRoot = null;
+        nativeKit.HoverTrigger = null;
+        nativeKit.HoverContent = null;
+      } else if (nativeKit[slot] === failedComp) {
+        nativeKit[slot] = null;
+      }
+      nativeKit.version++;
+    }
+  };
+
+  const buildReactRowStatus = (React, item) => {
+    const fallbackStatus = buildFallbackRowStatus(React, item);
+    const statusComp = nativeKit.StatusComp;
+    if (statusComp) {
+      const statusKey = 'status-b-' + nativeKit.version;
+      if (currentSettings.showRelativeTime) {
+        return wrapBoundary(
+          React,
+          statusKey,
+          React.createElement(
+            'span',
+            { className: 'agy-rc-right', 'data-native-status': 'true' },
+            (item.isScheduled && !item.running && !item.waiting) ? reactClockIcon(React, 14) : null,
+            React.createElement(statusComp, {
+              cascadeId: item.id,
+              showScheduled: false,
+              timestamp: 'idleOnly'
+            })
+          ),
+          fallbackStatus,
+          () => reportNativeCompFailure('StatusComp', statusComp)
+        );
+      }
+      return wrapBoundary(
+        React,
+        statusKey,
+        React.createElement(
+          'span',
+          { className: 'agy-rc-right', 'data-native-status': 'true' },
+          React.createElement(statusComp, {
+            cascadeId: item.id,
+            showScheduled: Boolean(item.isScheduled),
+            timestamp: 'none'
+          })
+        ),
+        fallbackStatus,
+        () => reportNativeCompFailure('StatusComp', statusComp)
+      );
+    }
+
+    return fallbackStatus;
+  };
+
+  const buildReactSectionTree = (React, { data, isBottom, effectiveTopHeight, unreadInView }) => {
+    const toggleCollapsed = () => {
+      collapsed = !collapsed;
+      if (collapsed) quickSettingsOpen = false;
+      try { globalThis.localStorage?.setItem(COLLAPSE_STORAGE_KEY, collapsed ? '1' : '0'); } catch {}
+      render(true);
     };
 
-    const addCheckRow = (labelText, checked, onChange) => {
-      const row = document.createElement('label');
-      row.className = 'agy-rc-pop-row';
-      row.style.cursor = 'pointer';
-      const label = document.createElement('span');
-      label.className = 'agy-rc-pop-label';
-      label.textContent = labelText;
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.className = 'agy-rc-pop-check';
-      input.checked = Boolean(checked);
-      input.addEventListener('change', () => onChange(input.checked));
-      row.appendChild(label);
-      row.appendChild(input);
-      pop.appendChild(row);
+    const unreadBadgeEl = (collapsed && unreadInView > 0)
+      ? React.createElement(
+          'span',
+          { className: 'agy-rc-head-unread' },
+          React.createElement('span', { className: 'agy-rc-head-dot' }),
+          React.createElement('span', null, String(unreadInView))
+        )
+      : null;
+
+    const gearBtnEl = React.createElement(
+      'button',
+      {
+        type: 'button',
+        className: 'agy-rc-gear',
+        'data-testid': 'agy-rc-gear',
+        'aria-label': t('quickSettings'),
+        'aria-expanded': String(quickSettingsOpen),
+        title: t('quickSettings'),
+        onClick: ev => {
+          ev.stopPropagation();
+          quickSettingsOpen = !quickSettingsOpen;
+          if (quickSettingsOpen && collapsed) {
+            collapsed = false;
+            try { globalThis.localStorage?.setItem(COLLAPSE_STORAGE_KEY, '0'); } catch {}
+          }
+          render(true);
+        }
+      },
+      reactGearIcon(React)
+    );
+
+    const fallbackHeaderEl = React.createElement(
+      'div',
+      { key: 'head', className: 'agy-rc-head' },
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'agy-rc-toggle',
+          'data-testid': 'agy-rc-toggle',
+          'aria-expanded': String(!collapsed),
+          onClick: toggleCollapsed
+        },
+        React.createElement('span', null, t('sectionTitle')),
+        reactChevronIcon(React),
+        unreadBadgeEl
+      ),
+      gearBtnEl
+    );
+
+    const sectionHeaderComp = nativeKit.SectionHeader;
+    const headerEl = sectionHeaderComp
+      ? wrapBoundary(
+          React,
+          'head-b-' + nativeKit.version,
+          React.createElement(sectionHeaderComp, {
+            key: 'head',
+            title: t('sectionTitle'),
+            titleBadge: unreadBadgeEl,
+            headerActions: gearBtnEl,
+            revealActionsOnHover: !quickSettingsOpen,
+            isHovered: quickSettingsOpen,
+            surface: 'sidebar',
+            isCollapsible: true,
+            isCollapsed: collapsed,
+            'data-testid': 'agy-rc-section-header',
+            onToggle: toggleCollapsed
+          }),
+          fallbackHeaderEl,
+          () => reportNativeCompFailure('SectionHeader', sectionHeaderComp)
+        )
+      : fallbackHeaderEl;
+
+    const hoverRootComp = nativeKit.HoverRoot;
+    const hoverTriggerComp = nativeKit.HoverTrigger;
+    const hoverContentComp = nativeKit.HoverContent;
+    const canNativeHover = Boolean(
+      currentSettings.showHoverPreview &&
+      hoverRootComp &&
+      hoverTriggerComp &&
+      hoverContentComp
+    );
+    const openMenuCid = activeNativeMenu ? activeNativeMenu.cid : pendingMenuCid;
+    const hasMenuOpen = Boolean(openMenuCid);
+
+    const renderRow = item => {
+      const rowProps = {
+        key: canNativeHover ? undefined : item.id,
+        className: 'agy-rc-row',
+        role: 'listitem',
+        'data-testid': 'agy-rc-item',
+        'data-conversation-id': item.id,
+        href: '/c/' + encodeURIComponent(item.id),
+        'data-active': item.isCurrent ? 'true' : undefined,
+        'aria-current': item.isCurrent ? 'page' : undefined,
+        'data-unread': (item.unread && !item.running && !item.waiting) ? 'true' : undefined,
+        'data-menu-open': (openMenuCid && openMenuCid === item.id) ? 'true' : undefined,
+        onClick: ev => {
+          if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+          ev.preventDefault();
+          void navigateToConversation(item.id, item.projectId);
+        },
+        onContextMenu: ev => {
+          if (ev.shiftKey && ev.altKey) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          void openNativeConversationMenu(item, ev.currentTarget, ev.clientX, ev.clientY);
+        }
+      };
+
+      const rowEl = React.createElement(
+        'a',
+        rowProps,
+        React.createElement('span', { className: 'agy-rc-title' }, item.title),
+        (currentSettings.showProjectBadge && item.projectName)
+          ? React.createElement('span', { className: 'agy-rc-proj', 'data-testid': 'agy-rc-project-badge' }, item.projectName)
+          : null,
+        buildReactRowStatus(React, item)
+      );
+
+      if (!canNativeHover) return rowEl;
+
+      const hoverSections = (
+        nativeKit.HoverSectionsComp &&
+        Array.isArray(nativeKit.hoverDecorations) &&
+        nativeKit.hoverDecorations.length > 0
+      )
+        ? React.createElement(nativeKit.HoverSectionsComp, {
+            cascadeId: item.id,
+            decorations: nativeKit.hoverDecorations
+          })
+        : undefined;
+
+      return wrapBoundary(
+        React,
+        item.id + '-' + nativeKit.version,
+        React.createElement(
+          hoverRootComp,
+          {
+            disabled: hasMenuOpen,
+            scrollSuppression: nativeKit.scrollSuppression || undefined
+          },
+          React.createElement(hoverTriggerComp, { asChild: true }, rowEl),
+          !hasMenuOpen
+            ? wrapBoundary(
+                React,
+                'hc-' + item.id + '-' + nativeKit.version,
+                React.createElement(hoverContentComp, {
+                  cascadeId: item.id,
+                  sections: hoverSections
+                }),
+                null,
+                () => reportNativeCompFailure('HoverContent', hoverContentComp)
+              )
+            : null
+        ),
+        rowEl,
+        () => reportNativeCompFailure('HoverAll', hoverRootComp)
+      );
     };
 
-    addSelectRow(
-      t('settingPosition'),
-      currentSettings.position === 'top' ? 'top' : 'bottom',
-      [
-        { value: 'bottom', label: t('positionBottom') },
-        { value: 'top', label: t('positionTop') }
-      ],
-      val => { void persistSettingsPatch({ position: val }); }
-    );
-    addSelectRow(
-      t('settingDefaultLimit'),
-      currentSettings.defaultLimit,
-      [5, 10, 15, 20, 30].map(n => ({ value: n, label: t('itemsCount', { n }) })),
-      val => { void persistSettingsPatch({ defaultLimit: Number(val) }); }
-    );
-    addSelectRow(
-      t('settingMaxExpanded'),
-      currentSettings.maxExpandedLimit,
-      [25, 50, 100].map(n => ({ value: n, label: t('itemsCount', { n }) })),
-      val => { void persistSettingsPatch({ maxExpandedLimit: Number(val) }); }
-    );
-    addCheckRow(t('settingShowProjectBadge'), currentSettings.showProjectBadge, checked => {
-      void persistSettingsPatch({ showProjectBadge: checked });
-    });
-    addCheckRow(t('settingShowHoverPreview'), currentSettings.showHoverPreview, checked => {
-      if (!checked) removeHoverCard();
-      void persistSettingsPatch({ showHoverPreview: checked });
-    });
-    addCheckRow(t('settingIncludeScheduled'), currentSettings.includeScheduled, checked => {
-      void persistSettingsPatch({ includeScheduled: checked });
-    });
-    addCheckRow(t('settingIncludePinned'), currentSettings.includePinned, checked => {
-      void persistSettingsPatch({ includePinned: checked });
-    });
-    addCheckRow(t('settingShowRelativeTime'), currentSettings.showRelativeTime, checked => {
-      void persistSettingsPatch({ showRelativeTime: checked });
-    });
+    const listEl = !collapsed
+      ? React.createElement(
+          'div',
+          {
+            key: 'list',
+            className: 'agy-rc-list',
+            role: 'list',
+            'data-testid': 'agy-rc-list',
+            style: isBottom ? undefined : { maxHeight: effectiveTopHeight + 'px' }
+          },
+          !data.items.length
+            ? React.createElement('div', { className: 'agy-rc-empty' }, t('empty'))
+            : data.items.map(renderRow),
+          data.hasMore
+            ? React.createElement(
+                'button',
+                {
+                  key: 'show-more',
+                  type: 'button',
+                  className: 'agy-rc-more-btn',
+                  'data-testid': 'agy-rc-show-more',
+                  onClick: () => {
+                    expandedMore = true;
+                    render(true);
+                  }
+                },
+                t('showMoreCount', { total: data.cappedCount })
+              )
+            : data.canCollapseMore
+              ? React.createElement(
+                  'button',
+                  {
+                    key: 'show-less',
+                    type: 'button',
+                    className: 'agy-rc-more-btn',
+                    'data-testid': 'agy-rc-show-less',
+                    onClick: () => {
+                      expandedMore = false;
+                      const listNode = mountEl?.querySelector('[data-testid="agy-rc-list"]');
+                      if (listNode) listNode.scrollTop = 0;
+                      render(true);
+                    }
+                  },
+                  t('showLess')
+                )
+              : null
+        )
+      : null;
 
-    return pop;
+    const popoverEl = quickSettingsOpen ? buildReactQuickSettings(React) : null;
+    const dividerEl = React.createElement('div', { key: 'divider', className: 'agy-rc-divider' });
+    const resizeEl = (!isBottom && !collapsed)
+      ? React.createElement(
+          'div',
+          {
+            key: 'resize',
+            className: 'agy-rc-resize',
+            role: 'separator',
+            'aria-orientation': 'horizontal',
+            'aria-label': t('resizeLabel'),
+            'data-testid': 'agy-rc-resize',
+            onPointerDown: ev => startResizeDrag(ev, ev.currentTarget)
+          },
+          React.createElement('div', { className: 'agy-rc-resize-bar' })
+        )
+      : null;
+
+    if (isBottom) {
+      return React.createElement(React.Fragment, null, dividerEl, headerEl, popoverEl, listEl);
+    }
+    return React.createElement(React.Fragment, null, headerEl, popoverEl, listEl, collapsed ? dividerEl : resizeEl);
+  };
+
+  // --- Pure-DOM Fallback (only if React/ReactDOM globals are unavailable) ---
+
+  const renderDomFallback = ({ data, isBottom, effectiveTopHeight, unreadInView }) => {
+    const prevList = mountEl.querySelector('[data-testid="agy-rc-list"]');
+    const prevScrollTop = prevList ? prevList.scrollTop : 0;
+    while (mountEl.firstChild) mountEl.removeChild(mountEl.firstChild);
+
+    const head = document.createElement('div');
+    head.className = 'agy-rc-head';
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'agy-rc-toggle';
+    toggleBtn.setAttribute('data-testid', 'agy-rc-toggle');
+    toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+    toggleBtn.addEventListener('click', () => {
+      collapsed = !collapsed;
+      if (collapsed) quickSettingsOpen = false;
+      try { globalThis.localStorage?.setItem(COLLAPSE_STORAGE_KEY, collapsed ? '1' : '0'); } catch {}
+      render(true);
+    });
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = t('sectionTitle');
+    toggleBtn.appendChild(titleSpan);
+    toggleBtn.appendChild(iconChevron());
+    if (collapsed && unreadInView > 0) {
+      const uh = document.createElement('span');
+      uh.className = 'agy-rc-head-unread';
+      const d = document.createElement('span');
+      d.className = 'agy-rc-head-dot';
+      const c = document.createElement('span');
+      c.textContent = String(unreadInView);
+      uh.appendChild(d);
+      uh.appendChild(c);
+      toggleBtn.appendChild(uh);
+    }
+    head.appendChild(toggleBtn);
+
+    const divider = document.createElement('div');
+    divider.className = 'agy-rc-divider';
+    if (isBottom) mountEl.appendChild(divider);
+    mountEl.appendChild(head);
+
+    if (!collapsed) {
+      const list = document.createElement('div');
+      list.className = 'agy-rc-list';
+      list.setAttribute('role', 'list');
+      list.setAttribute('data-testid', 'agy-rc-list');
+      if (!isBottom) list.style.maxHeight = effectiveTopHeight + 'px';
+      if (!data.items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'agy-rc-empty';
+        empty.textContent = t('empty');
+        list.appendChild(empty);
+      } else {
+        for (const item of data.items) {
+          const row = document.createElement('a');
+          row.className = 'agy-rc-row';
+          row.setAttribute('role', 'listitem');
+          row.setAttribute('data-testid', 'agy-rc-item');
+          row.setAttribute('data-conversation-id', item.id);
+          row.href = '/c/' + encodeURIComponent(item.id);
+          if (item.isCurrent) {
+            row.setAttribute('data-active', 'true');
+            row.setAttribute('aria-current', 'page');
+          }
+          if (item.unread && !item.running && !item.waiting) {
+            row.setAttribute('data-unread', 'true');
+          }
+          row.addEventListener('click', ev => {
+            if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+            ev.preventDefault();
+            void navigateToConversation(item.id, item.projectId);
+          });
+          const nameEl = document.createElement('span');
+          nameEl.className = 'agy-rc-title';
+          nameEl.textContent = item.title;
+          row.appendChild(nameEl);
+          if (currentSettings.showProjectBadge && item.projectName) {
+            const badge = document.createElement('span');
+            badge.className = 'agy-rc-proj';
+            badge.setAttribute('data-testid', 'agy-rc-project-badge');
+            badge.textContent = item.projectName;
+            row.appendChild(badge);
+          }
+          const right = document.createElement('span');
+          right.className = 'agy-rc-right';
+          if (item.waiting) {
+            const dot = document.createElement('span');
+            dot.className = 'agy-rc-fallback-dot';
+            dot.setAttribute('data-state', 'waiting');
+            dot.setAttribute('aria-label', t('waiting'));
+            right.appendChild(dot);
+          } else if (item.running) {
+            const dot = document.createElement('span');
+            dot.className = 'agy-rc-fallback-dot';
+            dot.setAttribute('data-state', 'running');
+            dot.setAttribute('aria-label', t('running'));
+            right.appendChild(dot);
+          } else {
+            if (item.isScheduled) right.appendChild(iconClock(14));
+            if (item.unread) {
+              const dot = document.createElement('span');
+              dot.className = 'agy-rc-fallback-dot';
+              dot.setAttribute('data-state', 'unread');
+              dot.setAttribute('aria-label', t('unread'));
+              right.appendChild(dot);
+            } else if (currentSettings.showRelativeTime) {
+              const ts = formatRelativeTime(item.updatedAtMs, true);
+              if (ts) {
+                const timeEl = document.createElement('span');
+                timeEl.className = 'agy-rc-time';
+                timeEl.textContent = ts;
+                right.appendChild(timeEl);
+              }
+            }
+          }
+          if (right.childNodes.length) row.appendChild(right);
+          list.appendChild(row);
+        }
+      }
+      if (data.hasMore) {
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'agy-rc-more-btn';
+        moreBtn.setAttribute('data-testid', 'agy-rc-show-more');
+        moreBtn.textContent = t('showMoreCount', { total: data.cappedCount });
+        moreBtn.addEventListener('click', () => {
+          expandedMore = true;
+          render(true);
+        });
+        list.appendChild(moreBtn);
+      } else if (data.canCollapseMore) {
+        const lessBtn = document.createElement('button');
+        lessBtn.type = 'button';
+        lessBtn.className = 'agy-rc-more-btn';
+        lessBtn.setAttribute('data-testid', 'agy-rc-show-less');
+        lessBtn.textContent = t('showLess');
+        lessBtn.addEventListener('click', () => {
+          expandedMore = false;
+          list.scrollTop = 0;
+          render(true);
+        });
+        list.appendChild(lessBtn);
+      }
+      if (prevScrollTop > 0) list.scrollTop = prevScrollTop;
+      mountEl.appendChild(list);
+      if (!isBottom) {
+        const resizeHandle = document.createElement('div');
+        resizeHandle.className = 'agy-rc-resize';
+        resizeHandle.setAttribute('role', 'separator');
+        resizeHandle.setAttribute('aria-orientation', 'horizontal');
+        resizeHandle.setAttribute('aria-label', t('resizeLabel'));
+        resizeHandle.setAttribute('data-testid', 'agy-rc-resize');
+        const bar = document.createElement('div');
+        bar.className = 'agy-rc-resize-bar';
+        resizeHandle.appendChild(bar);
+        resizeHandle.addEventListener('pointerdown', ev => startResizeDrag(ev, resizeHandle));
+        mountEl.appendChild(resizeHandle);
+      }
+    } else if (!isBottom) {
+      mountEl.appendChild(divider);
+    }
   };
 
   const placeSection = (target, pos) => {
@@ -895,19 +1898,84 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     }
   };
 
+  const bindStoreSubscription = s => {
+    if (!s || typeof s.subscribe !== 'function' || s === subscribedStore) return;
+    if (storeUnsub) { try { storeUnsub(); } catch {} storeUnsub = null; }
+    subscribedStore = s;
+    storeUnsub = s.subscribe(() => {
+      if (disposed) return;
+      const st = s.getState?.();
+      if (
+        mountEl &&
+        mountEl.isConnected &&
+        st?.trajectorySummaries?.summaries === lastSummariesRef &&
+        st?.sidebarProjects?.projects === lastSidebarProjectsRef &&
+        st?.conversation?.localLastViewedTimes === lastViewedRef &&
+        currentConversationId() === lastCurCid
+      ) {
+        return;
+      }
+      scheduleRender(false);
+    });
+  };
+
+  const syncContextIdentity = (forceCheck = false) => {
+    const convList = document.querySelector('[data-testid="conversation-list-sidebar"]') || getPageSource();
+    if (!forceCheck && convList === lastConvListEl && subscribedStore && mountEl?.isConnected) {
+      return false;
+    }
+    const ctx = readContextBundle(convList);
+    const changed = Boolean(
+      (lastConvListEl && convList && convList !== lastConvListEl) ||
+      (subscribedStore && ctx.store && ctx.store !== subscribedStore) ||
+      (lastRouterRef && ctx.router && ctx.router !== lastRouterRef) ||
+      (lastProjectServiceRef && ctx.projectService && ctx.projectService !== lastProjectServiceRef)
+    );
+    if (changed) {
+      closeNativeMenu(true);
+      if (activeResizeCancel) {
+        try { activeResizeCancel(); } catch {}
+        activeResizeCancel = null;
+      }
+      if (sectionRoot) {
+        try { sectionRoot.unmount(); } catch {}
+        sectionRoot = null;
+      }
+      resetNativeKit();
+      lastSummariesRef = null;
+      lastSidebarProjectsRef = null;
+      lastViewedRef = null;
+      lastRenderSig = '';
+      lastMetricsSig = '';
+    }
+    lastConvListEl = convList;
+    lastRouterRef = ctx.router;
+    lastProjectServiceRef = ctx.projectService;
+    if (ctx.store && ctx.store !== subscribedStore) {
+      bindStoreSubscription(ctx.store);
+    }
+    return changed;
+  };
+
   const render = (force = false) => {
     if (disposed) return;
     if (!force && scrollActive) {
       pendingScrollRender = true;
       return;
     }
-    ensureStoreSubscription();
+    if (!subscribedStore || !mountEl || !mountEl.isConnected) {
+      syncContextIdentity(true);
+    }
     if (!currentSettings.enabled) {
       unmountSection();
       return;
     }
 
-    const st = getStore()?.getState?.();
+    const activeStore = subscribedStore || getStore();
+    if (activeStore && activeStore !== subscribedStore) {
+      bindStoreSubscription(activeStore);
+    }
+    const st = activeStore?.getState?.();
     const curSummaries = st?.trajectorySummaries?.summaries || null;
     const curProjects = st?.sidebarProjects?.projects || null;
     const curViewed = st?.conversation?.localLastViewedTimes || null;
@@ -933,6 +2001,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       return;
     }
 
+    lastConvListEl = target.convList;
     lastSummariesRef = curSummaries;
     lastSidebarProjectsRef = curProjects;
     lastViewedRef = curViewed;
@@ -940,19 +2009,42 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     lastFocused = curFocused;
 
     ensureStyle();
-    syncNativeMetrics();
+
+    // Opportunistically capture native components directly from live DOM (0ms; skipped once complete).
+    if (!isNativeKitComplete()) {
+      captureSectionHeaderFromDom(document);
+      captureRowKitFromDom(document);
+    }
 
     const pos = currentSettings.position === 'top' ? 'top' : 'bottom';
     const isBottom = pos === 'bottom';
 
-    const data = readRecentData();
+    const ctx = readContextBundle(target.convList);
+    const dataStore = ctx.store || activeStore;
+    if (ctx.store && ctx.store !== subscribedStore) {
+      bindStoreSubscription(ctx.store);
+    }
+    lastRouterRef = ctx.router;
+    lastProjectServiceRef = ctx.projectService;
+
+    const data = readRecentData(dataStore, ctx.projectService);
+    lastSampleCid = data.items[0]?.id || '';
+    if (!isNativeKitComplete() && canRetryProbe() && lastSampleCid && !reactDisabled) {
+      void probeNativeKitAsync(lastSampleCid);
+    }
+
     const lang = detectLanguage();
     const unreadInView = data.items.filter(it => it.unread).length;
     const effectiveTopHeight = isBottom ? 0 : computeEffectiveTopMaxHeight(target.outerParent);
+    const useFallbackTime = !nativeKit.StatusComp && currentSettings.showRelativeTime;
 
     const sig = [
       lang,
       pos,
+      reactDisabled ? 'dom' : 'react',
+      nativeKit.version,
+      activeNativeMenu ? activeNativeMenu.cid : pendingMenuCid,
+      useFallbackTime ? lastMinuteBucket : '',
       effectiveTopHeight,
       collapsed ? '1' : '0',
       expandedMore ? '1' : '0',
@@ -971,7 +2063,8 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       data.items.map(it => (
         it.id + ':' + it.title + ':' + it.projectName + ':' + (it.isCurrent ? 1 : 0)
         + ':' + (it.unread ? 1 : 0) + ':' + (it.running ? 1 : 0) + ':' + (it.waiting ? 1 : 0)
-        + ':' + (it.isScheduled ? 1 : 0) + ':' + Math.floor(it.updatedAtMs / 60000)
+        + ':' + (it.isScheduled ? 1 : 0)
+        + (useFallbackTime ? (':' + Math.floor((it.updatedAtMs || 0) / 60000)) : '')
       )).join('|')
     ].join('##');
 
@@ -985,8 +2078,6 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     }
     lastRenderSig = sig;
 
-    const prevScrollTop = listContainerEl ? listContainerEl.scrollTop : 0;
-
     if (!mountEl) {
       mountEl = document.createElement('section');
       mountEl.className = 'agy-rc-section';
@@ -997,262 +2088,51 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     mountEl.setAttribute('aria-label', t('sectionTitle'));
 
     placeSection(target, pos);
+    syncNativeMetrics();
 
-    // Clear children via standard DOM API.
-    removeHoverCard();
-    while (mountEl.firstChild) mountEl.removeChild(mountEl.firstChild);
+    const React = globalThis.React;
+    const ReactDOM = globalThis.ReactDOM;
+    const providers = ctx.providers;
 
-    const head = document.createElement('div');
-    head.className = 'agy-rc-head';
-
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.className = 'agy-rc-toggle';
-    toggleBtn.setAttribute('data-testid', 'agy-rc-toggle');
-    toggleBtn.setAttribute('aria-expanded', String(!collapsed));
-    toggleBtn.addEventListener('click', () => {
-      removeHoverCard();
-      collapsed = !collapsed;
-      if (collapsed) quickSettingsOpen = false;
-      try { globalThis.localStorage?.setItem(COLLAPSE_STORAGE_KEY, collapsed ? '1' : '0'); } catch {}
-      render(true);
-    });
-
-    const titleSpan = document.createElement('span');
-    titleSpan.textContent = t('sectionTitle');
-    toggleBtn.appendChild(titleSpan);
-    toggleBtn.appendChild(iconChevron());
-
-    if (collapsed && unreadInView > 0) {
-      const unreadHint = document.createElement('span');
-      unreadHint.className = 'agy-rc-head-unread';
-      const dot = document.createElement('span');
-      dot.className = 'agy-rc-head-dot';
-      unreadHint.appendChild(dot);
-      const countTxt = document.createElement('span');
-      countTxt.textContent = String(unreadInView);
-      unreadHint.appendChild(countTxt);
-      toggleBtn.appendChild(unreadHint);
-    }
-
-    const gearBtn = document.createElement('button');
-    gearBtn.type = 'button';
-    gearBtn.className = 'agy-rc-gear';
-    gearBtn.setAttribute('data-testid', 'agy-rc-gear');
-    gearBtn.setAttribute('aria-label', t('quickSettings'));
-    gearBtn.setAttribute('aria-expanded', String(quickSettingsOpen));
-    gearBtn.title = t('quickSettings');
-    gearBtn.appendChild(iconGear());
-    gearBtn.addEventListener('click', ev => {
-      ev.stopPropagation();
-      removeHoverCard();
-      quickSettingsOpen = !quickSettingsOpen;
-      if (quickSettingsOpen && collapsed) {
-        collapsed = false;
-        try { globalThis.localStorage?.setItem(COLLAPSE_STORAGE_KEY, '0'); } catch {}
-      }
-      render(true);
-    });
-
-    head.appendChild(toggleBtn);
-    head.appendChild(gearBtn);
-
-    const buildList = () => {
-      const list = document.createElement('div');
-      list.className = 'agy-rc-list';
-      list.setAttribute('role', 'list');
-      list.setAttribute('data-testid', 'agy-rc-list');
-      if (!isBottom) {
-        list.style.maxHeight = effectiveTopHeight + 'px';
-      }
-      list.addEventListener('scroll', () => removeHoverCard(), { passive: true });
-
-      if (!data.items.length) {
-        const empty = document.createElement('div');
-        empty.className = 'agy-rc-empty';
-        empty.textContent = t('empty');
-        list.appendChild(empty);
-      } else {
-        for (const item of data.items) {
-          const row = document.createElement('a');
-          row.className = 'agy-rc-row';
-          row.setAttribute('role', 'listitem');
-          row.setAttribute('data-testid', 'agy-rc-item');
-          row.setAttribute('data-conversation-id', item.id);
-          row.href = '/c/' + encodeURIComponent(item.id);
-          if (item.isCurrent) {
-            row.setAttribute('data-active', 'true');
-            row.setAttribute('aria-current', 'page');
-          }
-          if (item.unread && !item.running && !item.waiting) {
-            row.setAttribute('data-unread', 'true');
-          }
-
-          row.addEventListener('pointerenter', () => scheduleOpenHoverCard(item, row));
-          row.addEventListener('pointerleave', () => scheduleCloseHoverCard());
-          row.addEventListener('pointerdown', () => removeHoverCard());
-          row.addEventListener('click', ev => {
-            if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
-            ev.preventDefault();
-            void navigateToConversation(item.id, item.projectId);
-          });
-
-          const nameEl = document.createElement('span');
-          nameEl.className = 'agy-rc-title';
-          nameEl.textContent = item.title;
-          row.appendChild(nameEl);
-
-          if (currentSettings.showProjectBadge && item.projectName) {
-            const projBadge = document.createElement('span');
-            projBadge.className = 'agy-rc-proj';
-            projBadge.setAttribute('data-testid', 'agy-rc-project-badge');
-            projBadge.textContent = item.projectName;
-            row.appendChild(projBadge);
-          }
-
-          const right = document.createElement('span');
-          right.className = 'agy-rc-right';
-
-          if (item.waiting) {
-            const waitDot = document.createElement('span');
-            waitDot.className = 'agy-rc-waiting-dot';
-            waitDot.setAttribute('data-testid', 'agy-rc-waiting-dot');
-            waitDot.setAttribute('aria-label', t('waiting'));
-            const ping = document.createElement('span');
-            ping.className = 'agy-rc-waiting-ping';
-            const core = document.createElement('span');
-            core.className = 'agy-rc-waiting-core';
-            waitDot.appendChild(ping);
-            waitDot.appendChild(core);
-            right.appendChild(waitDot);
-          } else if (item.running) {
-            const spin = document.createElement('span');
-            spin.className = 'agy-rc-state-dots';
-            spin.setAttribute('data-testid', 'agy-rc-running-spinner');
-            spin.setAttribute('aria-label', t('running'));
-            for (let di = 0; di < 4; di++) {
-              const d = document.createElement('span');
-              d.className = 'agy-rc-state-dot';
-              spin.appendChild(d);
-            }
-            right.appendChild(spin);
-          } else {
-            if (item.isScheduled) {
-              const clk = iconClock(14);
-              clk.setAttribute('data-testid', 'agy-rc-scheduled-icon');
-              right.appendChild(clk);
-            }
-            if (item.unread) {
-              const dot = document.createElement('span');
-              dot.className = 'agy-rc-unread-dot';
-              dot.setAttribute('data-testid', 'agy-rc-unread-dot');
-              dot.setAttribute('aria-label', t('unread'));
-              const halo = document.createElement('span');
-              halo.className = 'agy-rc-unread-halo';
-              const ping = document.createElement('span');
-              ping.className = 'agy-rc-unread-ping';
-              const core = document.createElement('span');
-              core.className = 'agy-rc-unread-core';
-              dot.appendChild(halo);
-              dot.appendChild(ping);
-              dot.appendChild(core);
-              right.appendChild(dot);
-            } else if (currentSettings.showRelativeTime) {
-              const timeStr = formatRelativeTime(item.updatedAtMs, true);
-              if (timeStr) {
-                const timeEl = document.createElement('span');
-                timeEl.className = 'agy-rc-time';
-                timeEl.textContent = timeStr;
-                right.appendChild(timeEl);
-              }
-            }
-          }
-
-          if (right.childNodes.length) {
-            row.appendChild(right);
-          }
-          list.appendChild(row);
+    if (!reactDisabled && React?.createElement && typeof ReactDOM?.createRoot === 'function' && providers.length > 0) {
+      try {
+        if (!sectionRoot) {
+          while (mountEl.firstChild) mountEl.removeChild(mountEl.firstChild);
+          sectionRoot = ReactDOM.createRoot(mountEl);
         }
-      }
-
-      if (data.hasMore) {
-        const moreBtn = document.createElement('button');
-        moreBtn.type = 'button';
-        moreBtn.className = 'agy-rc-more-btn';
-        moreBtn.setAttribute('data-testid', 'agy-rc-show-more');
-        moreBtn.textContent = t('showMoreCount', { total: data.cappedCount });
-        moreBtn.addEventListener('click', () => {
-          removeHoverCard();
-          expandedMore = true;
-          render(true);
-        });
-        list.appendChild(moreBtn);
-      } else if (data.canCollapseMore) {
-        const lessBtn = document.createElement('button');
-        lessBtn.type = 'button';
-        lessBtn.className = 'agy-rc-more-btn';
-        lessBtn.setAttribute('data-testid', 'agy-rc-show-less');
-        lessBtn.textContent = t('showLess');
-        lessBtn.addEventListener('click', () => {
-          removeHoverCard();
-          expandedMore = false;
-          if (listContainerEl) listContainerEl.scrollTop = 0;
-          render(true);
-        });
-        list.appendChild(lessBtn);
-      }
-
-      return list;
-    };
-
-    const buildResizeHandle = listEl => {
-      const resizeHandle = document.createElement('div');
-      resizeHandle.className = 'agy-rc-resize';
-      resizeHandle.setAttribute('role', 'separator');
-      resizeHandle.setAttribute('aria-orientation', 'horizontal');
-      resizeHandle.setAttribute('aria-label', t('resizeLabel'));
-      resizeHandle.setAttribute('data-testid', 'agy-rc-resize');
-      const bar = document.createElement('div');
-      bar.className = 'agy-rc-resize-bar';
-      resizeHandle.appendChild(bar);
-      attachResizeBehavior(resizeHandle, listEl);
-      return resizeHandle;
-    };
-
-    const buildDivider = () => {
-      const divider = document.createElement('div');
-      divider.className = 'agy-rc-divider';
-      return divider;
-    };
-
-    const popover = quickSettingsOpen ? buildQuickSettingsPopover() : null;
-
-    if (isBottom) {
-      mountEl.appendChild(buildDivider());
-      mountEl.appendChild(head);
-      if (popover) mountEl.appendChild(popover);
-      if (!collapsed) {
-        const list = buildList();
-        listContainerEl = list;
-        mountEl.appendChild(list);
-      } else {
-        listContainerEl = null;
-      }
-      return;
+        const tree = wrapBoundary(
+          React,
+          'root-b-' + rootBoundaryResetKey,
+          wrapWithProviders(
+            React,
+            buildReactSectionTree(React, { data, isBottom, effectiveTopHeight, unreadInView }),
+            providers
+          ),
+          null,
+          () => {
+            if (reactDisabled || disposed) return;
+            reactDisabled = true;
+            setTimeout(() => {
+              if (disposed) return;
+              if (sectionRoot) {
+                try { sectionRoot.unmount(); } catch {}
+                sectionRoot = null;
+              }
+              lastRenderSig = '';
+              render(true);
+            }, 0);
+          }
+        );
+        sectionRoot.render(tree);
+        return;
+      } catch {}
     }
 
-    mountEl.appendChild(head);
-    if (popover) mountEl.appendChild(popover);
-    if (!collapsed) {
-      const list = buildList();
-      listContainerEl = list;
-      mountEl.appendChild(list);
-      mountEl.appendChild(buildResizeHandle(list));
-      if (prevScrollTop > 0) list.scrollTop = prevScrollTop;
-    } else {
-      listContainerEl = null;
-      mountEl.appendChild(buildDivider());
+    if (sectionRoot) {
+      try { sectionRoot.unmount(); } catch {}
+      sectionRoot = null;
     }
+    renderDomFallback({ data, isBottom, effectiveTopHeight, unreadInView });
   };
 
   const scheduleRender = (immediate = false) => {
@@ -1260,7 +2140,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     if (renderTimer) clearTimeout(renderTimer);
     if (immediate) {
       renderTimer = null;
-      render(false);
+      render(true);
       return;
     }
     renderTimer = setTimeout(() => {
@@ -1269,33 +2149,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     }, 90);
   };
 
-  const ensureStoreSubscription = () => {
-    const s = getStore();
-    if (!s || typeof s.subscribe !== 'function' || s === subscribedStore) return;
-    if (storeUnsub) { try { storeUnsub(); } catch {} storeUnsub = null; }
-    subscribedStore = s;
-    storeUnsub = s.subscribe(() => {
-      if (disposed) return;
-      const st = s.getState?.();
-      if (
-        mountEl &&
-        mountEl.isConnected &&
-        st?.trajectorySummaries?.summaries === lastSummariesRef &&
-        st?.sidebarProjects?.projects === lastSidebarProjectsRef &&
-        st?.conversation?.localLastViewedTimes === lastViewedRef &&
-        currentConversationId() === lastCurCid
-      ) {
-        return;
-      }
-      scheduleRender(false);
-    });
-  };
-
   const onWindowEvent = () => scheduleRender(false);
-  const onWindowBlur = () => {
-    removeHoverCard();
-    onWindowEvent();
-  };
   const onScrollActivity = () => {
     scrollActive = true;
     if (scrollSettleTimer) clearTimeout(scrollSettleTimer);
@@ -1309,9 +2163,6 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     }, 220);
   };
   const onDocPointerDown = ev => {
-    if (hoverCardEl && !hoverCardEl.contains(ev.target)) {
-      removeHoverCard();
-    }
     if (!quickSettingsOpen || !mountEl) return;
     if (mountEl.contains(ev.target)) return;
     quickSettingsOpen = false;
@@ -1319,18 +2170,36 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
   };
   const passiveCapture = { capture: true, passive: true };
   window.addEventListener('focus', onWindowEvent);
-  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('blur', onWindowEvent);
   window.addEventListener('popstate', onWindowEvent);
   document.addEventListener('pointerdown', onDocPointerDown, true);
   document.addEventListener('wheel', onScrollActivity, passiveCapture);
   document.addEventListener('scroll', onScrollActivity, passiveCapture);
 
-  // Lightweight 5s check ONLY verifies mount survival or 1-minute relative time ticks.
+  // Lightweight 5s check verifies mount survival, Store/Provider identity, bounded probe recovery, and fallback minute ticks.
   pollTimer = setInterval(() => {
     if (disposed || scrollActive) return;
     if (currentSettings.enabled && (!mountEl || !mountEl.isConnected)) {
       render(true);
-    } else if (currentSettings.showRelativeTime && mountEl && mountEl.isConnected) {
+      return;
+    }
+    if (syncContextIdentity(true)) {
+      render(true);
+      return;
+    }
+    if (!reactDisabled && !isNativeKitComplete() && mountEl && mountEl.isConnected && lastSampleCid) {
+      const beforeVer = nativeKit.version;
+      captureSectionHeaderFromDom(document);
+      captureRowKitFromDom(document);
+      if (nativeKit.version !== beforeVer) {
+        render(true);
+        return;
+      }
+      if (canRetryProbe()) {
+        void probeNativeKitAsync(lastSampleCid);
+      }
+    }
+    if (!nativeKit.StatusComp && currentSettings.showRelativeTime && mountEl && mountEl.isConnected) {
       const bucket = Math.floor(Date.now() / 60000);
       if (bucket !== lastMinuteBucket) {
         lastMinuteBucket = bucket;
@@ -1348,7 +2217,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     if (scrollSettleTimer) clearTimeout(scrollSettleTimer);
     if (storeUnsub) { try { storeUnsub(); } catch {} storeUnsub = null; }
     window.removeEventListener('focus', onWindowEvent);
-    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('blur', onWindowEvent);
     window.removeEventListener('popstate', onWindowEvent);
     document.removeEventListener('pointerdown', onDocPointerDown, true);
     document.removeEventListener('wheel', onScrollActivity, passiveCapture);
@@ -1365,10 +2234,13 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     active: true,
     version: CFG.version,
     bundleHash: CFG.bundleHash,
+    get settingsSig() {
+      return currentSettingsSig;
+    },
     apiBase: CFG.apiBase,
     token: CFG.token,
-    applySettings(next) {
-      applySettingsIfChanged(next);
+    applySettings(next, sig = '') {
+      applySettingsIfChanged(next, sig);
     },
     refresh() {
       render(true);

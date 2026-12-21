@@ -45,9 +45,26 @@ export function isHubTargetUrl(rawUrl) {
   return true;
 }
 
-export function isHubTarget(target) {
+export function isHubWebSocketUrl(rawWsUrl, expectedPort = 0) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawWsUrl || ''));
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return false;
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]') return false;
+  const port = Number(parsed.port);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return false;
+  if (expectedPort > 0 && port !== expectedPort) return false;
+  if (!/^\/devtools\/page\/[^/?#]+/.test(parsed.pathname)) return false;
+  return true;
+}
+
+export function isHubTarget(target, expectedPort = 0) {
   if (!target || target.type !== 'page' || !target.webSocketDebuggerUrl) return false;
-  return isHubTargetUrl(target.url);
+  return isHubTargetUrl(target.url) && isHubWebSocketUrl(target.webSocketDebuggerUrl, expectedPort);
 }
 
 function fetchJson(url, timeoutMs = 2500) {
@@ -115,21 +132,34 @@ export function createCdpInjector({ apiBase, token, version = '1.0.0', getSettin
   let lastWsUrls = [];
 
   let cachedSettingsKey = '';
+  let cachedSettingsSig = '';
   let cachedBundleHash = '';
   let cachedExpr = '';
 
+  const canonicalSettingsKey = settings => {
+    const src = settings && typeof settings === 'object' ? settings : {};
+    const sorted = {};
+    for (const k of Object.keys(src).sort()) sorted[k] = src[k];
+    return JSON.stringify(sorted);
+  };
+
+  const hashSettings = settingsKey => createHash('sha256').update(settingsKey).digest('hex').slice(0, 12);
+
   const getBundle = settings => {
-    const settingsKey = JSON.stringify(settings || {});
+    const settingsKey = canonicalSettingsKey(settings);
     if (cachedExpr && settingsKey === cachedSettingsKey) {
-      return { bundleHash: cachedBundleHash, expr: cachedExpr };
+      return { bundleHash: cachedBundleHash, settingsSig: cachedSettingsSig, expr: cachedExpr };
     }
-    const raw = buildInjectScript({ apiBase, token, version, settings, bundleHash: '' });
-    const bundleHash = createHash('sha256').update(raw).digest('hex').slice(0, 16);
-    const expr = buildInjectScript({ apiBase, token, version, settings, bundleHash });
+    if (!cachedBundleHash) {
+      const template = buildInjectScript({ apiBase, token, version, settings: {}, bundleHash: '', settingsSig: '' });
+      cachedBundleHash = createHash('sha256').update(template).digest('hex').slice(0, 16);
+    }
+    const settingsSig = hashSettings(settingsKey);
+    const expr = buildInjectScript({ apiBase, token, version, settings, bundleHash: cachedBundleHash, settingsSig });
     cachedSettingsKey = settingsKey;
-    cachedBundleHash = bundleHash;
+    cachedSettingsSig = settingsSig;
     cachedExpr = expr;
-    return { bundleHash, expr };
+    return { bundleHash: cachedBundleHash, settingsSig, expr };
   };
 
   const tick = async () => {
@@ -146,19 +176,25 @@ export function createCdpInjector({ apiBase, token, version = '1.0.0', getSettin
       }
       const targets = await fetchJson(`http://127.0.0.1:${port}/json/list`);
       if (!Array.isArray(targets)) return;
-      const hubPages = targets.filter(isHubTarget);
+      const hubPages = targets.filter(t => isHubTarget(t, port));
       connected = true;
       lastTargetCount = hubPages.length;
       lastWsUrls = hubPages.map(p => p.webSocketDebuggerUrl);
       if (!hubPages.length) return;
 
       const settings = typeof getSettings === 'function' ? getSettings() : {};
-      const { bundleHash, expr } = getBundle(settings);
-      const probeExpr = `Boolean(globalThis.__agyRecentChats?.active&&globalThis.__agyRecentChats.bundleHash===${JSON.stringify(bundleHash)}&&globalThis.__agyRecentChats.token===${JSON.stringify(token)})`;
+      const { bundleHash, settingsSig, expr } = getBundle(settings);
+      const probeExpr = `globalThis.__agyRecentChats?.active&&globalThis.__agyRecentChats.bundleHash===${JSON.stringify(bundleHash)}&&globalThis.__agyRecentChats.token===${JSON.stringify(token)}?{upToDate:true,settingsSynced:globalThis.__agyRecentChats.settingsSig===${JSON.stringify(settingsSig)}}:{upToDate:false}`;
+      const applyExpr = `globalThis.__agyRecentChats?.applySettings?.(${JSON.stringify(settings)},${JSON.stringify(settingsSig)})`;
       for (const page of hubPages) {
         try {
-          const alreadyUpToDate = await evalOnTarget(page.webSocketDebuggerUrl, probeExpr, 2000);
-          if (alreadyUpToDate === true) continue;
+          const probe = await evalOnTarget(page.webSocketDebuggerUrl, probeExpr, 2000);
+          if (probe && typeof probe === 'object' && probe.upToDate === true) {
+            if (probe.settingsSynced !== true) {
+              await evalOnTarget(page.webSocketDebuggerUrl, applyExpr, 2500);
+            }
+            continue;
+          }
           await evalOnTarget(page.webSocketDebuggerUrl, expr);
         } catch {}
       }
@@ -172,11 +208,16 @@ export function createCdpInjector({ apiBase, token, version = '1.0.0', getSettin
   };
 
   const pushSettings = async nextSettings => {
+    const settingsKey = canonicalSettingsKey(nextSettings);
+    const settingsSig = hashSettings(settingsKey);
+    cachedSettingsKey = settingsKey;
+    cachedSettingsSig = settingsSig;
+    cachedExpr = '';
     if (!lastWsUrls.length) {
       await tick();
       return;
     }
-    const expr = `globalThis.__agyRecentChats?.applySettings?.(${JSON.stringify(nextSettings)})`;
+    const expr = `globalThis.__agyRecentChats?.applySettings?.(${JSON.stringify(nextSettings)},${JSON.stringify(settingsSig)})`;
     await Promise.allSettled(lastWsUrls.map(wsUrl => evalOnTarget(wsUrl, expr, 2500)));
   };
 
