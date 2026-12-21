@@ -67,20 +67,25 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
 
   let disposed = false;
   let currentSettingsSig = String(CFG.settingsSig || '');
+  const LOCKED_DEFAULTS = {
+    showProjectBadge: true,
+    showHoverPreview: true,
+    includePinned: true,
+    showRelativeTime: true
+  };
+  let updateState = null;
   let currentSettings = {
     enabled: true,
     position: 'bottom',
     defaultLimit: 10,
     maxExpandedLimit: 50,
-    showProjectBadge: true,
-    showHoverPreview: true,
     includeScheduled: false,
-    includePinned: true,
-    showRelativeTime: false,
     defaultCollapsed: false,
     autoRelaunch: true,
+    checkUpdates: true,
     language: 'auto',
-    ...(CFG.settings || {})
+    ...(CFG.settings || {}),
+    ...LOCKED_DEFAULTS
   };
 
   let collapsed = (() => {
@@ -403,6 +408,8 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       '.agy-rc-toggle[aria-expanded="false"] .agy-rc-chev{transform:rotate(-90deg);}',
       '.agy-rc-head-unread{display:inline-flex;align-items:center;gap:3px;font-size:10px;color:var(--primary,#3b82f6);font-weight:600;margin-left:2px;}',
       '.agy-rc-head-dot{width:6px;height:6px;border-radius:999px;background:var(--primary,#3b82f6);display:inline-block;}',
+      '.agy-rc-update-pill{display:inline-flex;align-items:center;border:0;border-radius:999px;padding:1px 6px;margin-left:4px;font-size:10px;font-weight:600;line-height:1.4;color:var(--primary,#3b82f6);background:color-mix(in srgb,var(--primary,#3b82f6) 14%,transparent);cursor:pointer;text-decoration:none;white-space:nowrap;}',
+      '.agy-rc-update-pill:hover{background:color-mix(in srgb,var(--primary,#3b82f6) 24%,transparent);}',
       '.agy-rc-gear{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--muted-foreground);cursor:pointer;transition:opacity .14s ease,background-color .14s ease,color .14s ease;}',
       '.agy-rc-head .agy-rc-gear{opacity:0;}',
       '.agy-rc-head:hover .agy-rc-gear,.agy-rc-gear[aria-expanded="true"],.agy-rc-gear:focus-visible{opacity:1;}',
@@ -433,9 +440,9 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       '.agy-rc-section[data-position="bottom"] .agy-rc-divider{margin:0 4px 6px;}',
       '.agy-rc-popover{margin:2px 2px 4px;padding:8px 10px;border-radius:10px;border:1px solid var(--border,rgba(127,127,127,.22));background:var(--card,var(--sidebar));display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--foreground);box-shadow:0 6px 20px rgba(0,0,0,.16);}',
       '.agy-rc-pop-row{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
-      '.agy-rc-pop-label{font-size:11.5px;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.agy-rc-pop-label{flex:0 0 auto;font-size:11.5px;color:var(--foreground);white-space:nowrap;}',
       '.agy-rc-pop-check{accent-color:var(--primary,#3b82f6);cursor:pointer;width:14px;height:14px;flex-shrink:0;}',
-      '.agy-rc-pop-select{font-size:11.5px;padding:2px 6px;border-radius:6px;border:1px solid var(--border,rgba(127,127,127,.28));background:var(--background,var(--sidebar));color:var(--foreground);cursor:pointer;}',
+      '.agy-rc-pop-select{min-width:0;max-width:58%;font-size:11.5px;padding:2px 6px;border-radius:6px;border:1px solid var(--border,rgba(127,127,127,.28));background:var(--background,var(--sidebar));color:var(--foreground);cursor:pointer;text-overflow:ellipsis;}',
       '.agy-rc-native-probe{position:fixed;left:-9999px;top:-9999px;width:240px;height:120px;overflow:hidden;opacity:0;pointer-events:none;}',
       '.agy-rc-native-menu-host{position:fixed;z-index:9998;opacity:0;pointer-events:none;box-sizing:border-box;}',
       '.agy-rc-native-menu-host[data-mode="rename"]{opacity:1;pointer-events:auto;background:var(--sidebar,#18181b);border-radius:var(--agy-rc-radius,7px);box-shadow:0 0 0 1px var(--primary,#3b82f6),0 4px 16px rgba(0,0,0,.28);overflow:hidden;}'
@@ -1130,7 +1137,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
   // --- Settings & Navigation ---
 
   const persistSettingsPatch = async patch => {
-    currentSettings = { ...currentSettings, ...patch };
+    currentSettings = { ...currentSettings, ...patch, ...LOCKED_DEFAULTS };
     currentSettingsSig = '';
     lastRenderSig = '';
     render(true);
@@ -1144,7 +1151,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       if (res.ok) {
         const data = await res.json();
         if (data?.settings) {
-          currentSettings = { ...currentSettings, ...data.settings };
+          currentSettings = { ...currentSettings, ...data.settings, ...LOCKED_DEFAULTS };
           lastRenderSig = '';
           render(true);
         }
@@ -1155,18 +1162,53 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
   const applySettingsIfChanged = (next, sig = '') => {
     if (!next || typeof next !== 'object') return false;
     if (sig) currentSettingsSig = String(sig);
+    const merged = { ...next, ...LOCKED_DEFAULTS };
     let changed = false;
-    for (const [k, v] of Object.entries(next)) {
+    for (const [k, v] of Object.entries(merged)) {
       if (currentSettings[k] !== v) {
         changed = true;
         break;
       }
     }
     if (!changed) return false;
-    currentSettings = { ...currentSettings, ...next };
+    currentSettings = { ...currentSettings, ...merged };
     lastRenderSig = '';
     render(true);
     return true;
+  };
+
+  const fetchUpdateState = async () => {
+    if (!CFG.apiBase || !CFG.token) return;
+    try {
+      const res = await fetch(CFG.apiBase + '/api/update?token=' + encodeURIComponent(CFG.token), {
+        method: 'GET',
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.update && !disposed) {
+          applyUpdateState(data.update);
+        }
+      }
+    } catch {}
+  };
+
+  const applyUpdateState = next => {
+    if (!next || typeof next !== 'object') return;
+    const prevKey = updateState ? (updateState.showBanner + ':' + updateState.latestVersion + ':' + updateState.releaseUrl) : '';
+    const nextKey = (next.showBanner ? '1' : '0') + ':' + String(next.latestVersion || '') + ':' + String(next.releaseUrl || '');
+    updateState = next;
+    if (prevKey !== nextKey && !disposed) {
+      lastRenderSig = '';
+      render(true);
+    }
+  };
+
+  const safeReleaseUrl = raw => {
+    const s = String(raw || '');
+    return /^https:\\/\\/github\\.com\\/Zer0liang\\/agy-recent-chats\\/releases(?:\\/|$)/.test(s)
+      ? s
+      : 'https://github.com/Zer0liang/agy-recent-chats/releases';
   };
 
   const fetchLatestSettings = async () => {
@@ -1346,20 +1388,8 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
         [25, 50, 100].map(n => ({ value: n, label: t('itemsCount', { n }) })),
         val => { void persistSettingsPatch({ maxExpandedLimit: Number(val) }); }
       ),
-      addCheckRow('showProjectBadge', t('settingShowProjectBadge'), currentSettings.showProjectBadge, checked => {
-        void persistSettingsPatch({ showProjectBadge: checked });
-      }),
-      addCheckRow('showHoverPreview', t('settingShowHoverPreview'), currentSettings.showHoverPreview, checked => {
-        void persistSettingsPatch({ showHoverPreview: checked });
-      }),
       addCheckRow('includeScheduled', t('settingIncludeScheduled'), currentSettings.includeScheduled, checked => {
         void persistSettingsPatch({ includeScheduled: checked });
-      }),
-      addCheckRow('includePinned', t('settingIncludePinned'), currentSettings.includePinned, checked => {
-        void persistSettingsPatch({ includePinned: checked });
-      }),
-      addCheckRow('showRelativeTime', t('settingShowRelativeTime'), currentSettings.showRelativeTime, checked => {
-        void persistSettingsPatch({ showRelativeTime: checked });
       })
     );
   };
@@ -1497,6 +1527,28 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
         )
       : null;
 
+    const updateBadgeEl = (updateState?.showBanner && updateState.latestVersion)
+      ? React.createElement(
+          'a',
+          {
+            className: 'agy-rc-update-pill',
+            'data-testid': 'agy-rc-update-pill',
+            href: safeReleaseUrl(updateState.releaseUrl),
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            title: t('updateAvailable', { v: updateState.latestVersion }),
+            onClick: ev => {
+              ev.stopPropagation();
+            }
+          },
+          '↑ v' + updateState.latestVersion
+        )
+      : null;
+
+    const titleBadgeEl = (unreadBadgeEl || updateBadgeEl)
+      ? React.createElement(React.Fragment, null, unreadBadgeEl, updateBadgeEl)
+      : null;
+
     const gearBtnEl = React.createElement(
       'button',
       {
@@ -1535,6 +1587,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
         reactChevronIcon(React),
         unreadBadgeEl
       ),
+      updateBadgeEl,
       gearBtnEl
     );
 
@@ -1546,7 +1599,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
           React.createElement(sectionHeaderComp, {
             key: 'head',
             title: t('sectionTitle'),
-            titleBadge: unreadBadgeEl,
+            titleBadge: titleBadgeEl,
             headerActions: gearBtnEl,
             revealActionsOnHover: !quickSettingsOpen,
             isHovered: quickSettingsOpen,
@@ -1758,6 +1811,18 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       toggleBtn.appendChild(uh);
     }
     head.appendChild(toggleBtn);
+    if (updateState?.showBanner && updateState.latestVersion) {
+      const pill = document.createElement('a');
+      pill.className = 'agy-rc-update-pill';
+      pill.setAttribute('data-testid', 'agy-rc-update-pill');
+      pill.href = safeReleaseUrl(updateState.releaseUrl);
+      pill.target = '_blank';
+      pill.rel = 'noopener noreferrer';
+      pill.title = t('updateAvailable', { v: updateState.latestVersion });
+      pill.textContent = '↑ v' + updateState.latestVersion;
+      pill.addEventListener('click', ev => ev.stopPropagation());
+      head.appendChild(pill);
+    }
 
     const divider = document.createElement('div');
     divider.className = 'agy-rc-divider';
@@ -2056,6 +2121,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
       currentSettings.includeScheduled ? '1' : '0',
       currentSettings.includePinned ? '1' : '0',
       currentSettings.showRelativeTime ? '1' : '0',
+      (updateState?.showBanner ? updateState.latestVersion : ''),
       data.totalCount,
       data.cappedCount,
       data.hasMore ? '1' : '0',
@@ -2242,6 +2308,9 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
     applySettings(next, sig = '') {
       applySettingsIfChanged(next, sig);
     },
+    applyUpdate(next) {
+      applyUpdateState(next);
+    },
     refresh() {
       render(true);
     },
@@ -2250,6 +2319,7 @@ export function buildInjectScript({ apiBase, token, version = '1.0.0', settings 
 
   render(true);
   void fetchLatestSettings();
+  void fetchUpdateState();
   return { status: 'mounted', version: CFG.version };
 })();`;
 }

@@ -1147,21 +1147,37 @@ test('pure-DOM fallback renders empty/show-more/show-less without dead gear butt
 });
 
 test('P0-1: quick settings patch updates UI immediately even when Redux state is unchanged', async () => {
-  const env = createTestEnv();
+  const nowSec = Math.floor(Date.UTC(2026, 11, 21, 15, 0, 0) / 1000);
+  const env = createTestEnv({
+    summaries: {
+      'cid-1': {
+        summary: 'First Chat',
+        lastModifiedTime: { seconds: nowSec - 60, nanos: 0 },
+        workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/dev/alpha' }]
+      },
+      'cid-sched': {
+        summary: 'Scheduled Job',
+        lastModifiedTime: { seconds: nowSec - 30, nanos: 0 },
+        trajectoryMetadata: { sourceMetadata: { payload: { case: 'schedule' } } },
+        workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/dev/beta' }]
+      }
+    }
+  });
   try {
-    env.mount({ showRelativeTime: false, showHoverPreview: false });
-    assert.equal(env.doc.querySelectorAll('.agy-rc-time').length, 0);
+    env.mount({ includeScheduled: false });
+    assert.equal(env.doc.querySelectorAll('[data-testid="agy-rc-item"]').length, 1);
 
     const gearBtn = env.doc.querySelector('[data-testid="agy-rc-gear"]');
     gearBtn.click();
     const pop = env.doc.querySelector('[data-testid="agy-rc-quick-settings"]');
     assert.ok(pop);
     const checks = pop.querySelectorAll('input');
-    const relTimeCheck = checks[checks.length - 1];
-    relTimeCheck.checked = true;
-    relTimeCheck.dispatchEvent({ type: 'change', target: relTimeCheck, bubbles: true });
+    assert.equal(checks.length, 1, 'Only includeScheduled checkbox should remain exposed');
+    const schedCheck = checks[0];
+    schedCheck.checked = true;
+    schedCheck.dispatchEvent({ type: 'change', target: schedCheck, bubbles: true });
     await new Promise(r => setTimeout(r, 20));
-    assert.equal(env.doc.querySelectorAll('.agy-rc-time').length, 2, 'Expected quick setting toggle to render immediately without waiting for Redux change');
+    assert.equal(env.doc.querySelectorAll('[data-testid="agy-rc-item"]').length, 2, 'Expected quick setting toggle to render immediately without waiting for Redux change');
   } finally {
     env.cleanup();
   }
@@ -1435,6 +1451,14 @@ test('P1-7: pure-DOM fallback restores status dots, relative time, and top resiz
     assert.ok(env.doc.querySelector('[data-testid="agy-rc-resize"]'), 'Fallback top mode should render resize handle');
     assert.ok(env.doc.querySelector('.agy-rc-fallback-dot[data-state="running"]'), 'Fallback should render running indicator');
     assert.equal(env.doc.querySelector('.agy-rc-time')?.textContent, '3m', 'Fallback should render relative timestamp');
+    env.sandbox.__agyRecentChats.applyUpdate({
+      showBanner: true,
+      latestVersion: '2.0.0',
+      releaseUrl: 'https://github.com/Zer0liang/agy-recent-chats/releases/tag/v2.0.0'
+    });
+    const pill = env.doc.querySelector('[data-testid="agy-rc-update-pill"]');
+    assert.ok(pill, 'Fallback should render update pill when update is available');
+    assert.equal(pill.textContent, '↑ v2.0.0');
   } finally {
     env.cleanup();
   }

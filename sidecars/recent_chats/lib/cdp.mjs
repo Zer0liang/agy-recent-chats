@@ -221,6 +221,12 @@ export function createCdpInjector({ apiBase, token, version = '1.0.0', getSettin
     await Promise.allSettled(lastWsUrls.map(wsUrl => evalOnTarget(wsUrl, expr, 2500)));
   };
 
+  const pushUpdate = async updateState => {
+    if (!lastWsUrls.length) return;
+    const expr = `globalThis.__agyRecentChats?.applyUpdate?.(${JSON.stringify(updateState || null)})`;
+    await Promise.allSettled(lastWsUrls.map(wsUrl => evalOnTarget(wsUrl, expr, 2000)));
+  };
+
   const disposeInjected = async () => {
     if (!lastWsUrls.length) return;
     const expr = `if(globalThis.__agyRecentChats?.token===${JSON.stringify(token)})globalThis.__agyRecentChats.dispose()`;
@@ -244,6 +250,7 @@ export function createCdpInjector({ apiBase, token, version = '1.0.0', getSettin
     },
     tick,
     pushSettings,
+    pushUpdate,
     disposeInjected,
     isConnected() {
       return connected;

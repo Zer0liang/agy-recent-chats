@@ -79,7 +79,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: '项目'
+    projectLabel: '项目',
+    settingCheckUpdates: '自动检查新版本',
+    settingCheckUpdatesDesc: '每 12 小时只读检查一次 GitHub Releases 公开接口，发现新版本时显示轻量提示（不自动下载覆盖）。',
+    updateAvailable: '发现新版本 v{v}',
+    updateView: '查看更新',
+    updateDismiss: '忽略此版本',
+    checkUpdateNow: '检查更新',
+    upToDate: '已是最新版本',
+    updateCheckFailed: '检查更新失败，请稍后重试'
   },
   'zh-TW': {
     sectionTitle: '最近',
@@ -143,7 +151,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: '專案'
+    projectLabel: '專案',
+    settingCheckUpdates: '自動檢查新版本',
+    settingCheckUpdatesDesc: '每 12 小時唯讀檢查一次 GitHub Releases 公開介面，發現新版本時顯示輕量提示（不自動下載覆蓋）。',
+    updateAvailable: '發現新版本 v{v}',
+    updateView: '檢視更新',
+    updateDismiss: '忽略此版本',
+    checkUpdateNow: '檢查更新',
+    upToDate: '已是最新版本',
+    updateCheckFailed: '檢查更新失敗，請稍後重試'
   },
   en: {
     sectionTitle: 'Recent',
@@ -207,7 +223,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: 'Project'
+    projectLabel: 'Project',
+    settingCheckUpdates: 'Check for updates automatically',
+    settingCheckUpdatesDesc: 'Checks the public GitHub Releases API every 12 hours and shows a subtle badge when a newer version is out (no auto-install).',
+    updateAvailable: 'Update available: v{v}',
+    updateView: 'View release',
+    updateDismiss: 'Dismiss',
+    checkUpdateNow: 'Check updates',
+    upToDate: 'Up to date',
+    updateCheckFailed: 'Update check failed'
   },
   fr: {
     sectionTitle: 'Récents',
@@ -271,7 +295,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}j',
-    projectLabel: 'Projet'
+    projectLabel: 'Projet',
+    settingCheckUpdates: 'Vérifier les mises à jour automatiquement',
+    settingCheckUpdatesDesc: 'Consulte l’API publique GitHub Releases toutes les 12 heures et affiche un badge discret en cas de nouvelle version.',
+    updateAvailable: 'Nouvelle version disponible : v{v}',
+    updateView: 'Voir la version',
+    updateDismiss: 'Ignorer',
+    checkUpdateNow: 'Vérifier',
+    upToDate: 'À jour',
+    updateCheckFailed: 'Échec de la vérification'
   },
   ja: {
     sectionTitle: '最近',
@@ -335,7 +367,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: 'プロジェクト'
+    projectLabel: 'プロジェクト',
+    settingCheckUpdates: '更新を自動確認',
+    settingCheckUpdatesDesc: '12 時間ごとに公開の GitHub Releases API を参照し、新バージョンがあれば通知バッジを表示します（自動更新なし）。',
+    updateAvailable: '新バージョン v{v} が利用可能',
+    updateView: 'リリースを見る',
+    updateDismiss: 'このバージョンを無視',
+    checkUpdateNow: '更新を確認',
+    upToDate: '最新バージョンです',
+    updateCheckFailed: '更新確認に失敗しました'
   },
   ko: {
     sectionTitle: '최근',
@@ -399,7 +439,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: '프로젝트'
+    projectLabel: '프로젝트',
+    settingCheckUpdates: '업데이트 자동 확인',
+    settingCheckUpdatesDesc: '12시간마다 공개 GitHub Releases API를 확인하여 새 버전이 있으면 배지를 표시합니다(자동 설치 없음).',
+    updateAvailable: '새 버전 v{v} 사용 가능',
+    updateView: '릴리스 보기',
+    updateDismiss: '무시',
+    checkUpdateNow: '업데이트 확인',
+    upToDate: '최신 버전입니다',
+    updateCheckFailed: '업데이트 확인 실패'
   },
   de: {
     sectionTitle: 'Zuletzt',
@@ -463,7 +511,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: 'Projekt'
+    projectLabel: 'Projekt',
+    settingCheckUpdates: 'Automatisch nach Updates suchen',
+    settingCheckUpdatesDesc: 'Prüft alle 12 Stunden die öffentliche GitHub-Releases-API und zeigt bei neuen Versionen einen Hinweis (keine automatische Installation).',
+    updateAvailable: 'Update verfügbar: v{v}',
+    updateView: 'Release öffnen',
+    updateDismiss: 'Ignorieren',
+    checkUpdateNow: 'Nach Updates suchen',
+    upToDate: 'Auf dem neuesten Stand',
+    updateCheckFailed: 'Update-Prüfung fehlgeschlagen'
   },
   es: {
     sectionTitle: 'Recientes',
@@ -527,7 +583,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: 'Proyecto'
+    projectLabel: 'Proyecto',
+    settingCheckUpdates: 'Buscar actualizaciones automáticamente',
+    settingCheckUpdatesDesc: 'Consulta la API pública de GitHub Releases cada 12 horas y muestra un aviso si hay una nueva versión (sin instalación automática).',
+    updateAvailable: 'Nueva versión disponible: v{v}',
+    updateView: 'Ver lanzamiento',
+    updateDismiss: 'Ignorar',
+    checkUpdateNow: 'Buscar',
+    upToDate: 'Actualizado',
+    updateCheckFailed: 'Error al comprobar actualizaciones'
   },
   ru: {
     sectionTitle: 'Недавние',
@@ -591,7 +655,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}м',
     shortHour: '{n}ч',
     shortDay: '{n}д',
-    projectLabel: 'Проект'
+    projectLabel: 'Проект',
+    settingCheckUpdates: 'Автопроверка обновлений',
+    settingCheckUpdatesDesc: 'Проверяет публичный GitHub Releases API раз в 12 часов и показывает ненавязчивое уведомление о новой версии.',
+    updateAvailable: 'Доступна версия v{v}',
+    updateView: 'Открыть релиз',
+    updateDismiss: 'Скрыть',
+    checkUpdateNow: 'Проверить',
+    upToDate: 'Актуальная версия',
+    updateCheckFailed: 'Не удалось проверить обновления'
   },
   vi: {
     sectionTitle: 'Gần đây',
@@ -655,7 +727,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: 'Dự án'
+    projectLabel: 'Dự án',
+    settingCheckUpdates: 'Tự động kiểm tra cập nhật',
+    settingCheckUpdatesDesc: 'Kiểm tra GitHub Releases API công khai mỗi 12 giờ và hiển thị huy hiệu nhẹ khi có phiên bản mới (không tự cài đặt).',
+    updateAvailable: 'Có phiên bản mới v{v}',
+    updateView: 'Xem bản phát hành',
+    updateDismiss: 'Bỏ qua',
+    checkUpdateNow: 'Kiểm tra cập nhật',
+    upToDate: 'Đã là bản mới nhất',
+    updateCheckFailed: 'Kiểm tra cập nhật thất bại'
   },
   'pt-BR': {
     sectionTitle: 'Recentes',
@@ -719,7 +799,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: 'Projeto'
+    projectLabel: 'Projeto',
+    settingCheckUpdates: 'Verificar atualizações automaticamente',
+    settingCheckUpdatesDesc: 'Consulta a API pública do GitHub Releases a cada 12 horas e exibe um selo discreto quando há nova versão.',
+    updateAvailable: 'Atualização disponível: v{v}',
+    updateView: 'Ver release',
+    updateDismiss: 'Ignorar',
+    checkUpdateNow: 'Verificar',
+    upToDate: 'Atualizado',
+    updateCheckFailed: 'Falha ao verificar atualizações'
   },
   tr: {
     sectionTitle: 'Son Kullanılanlar',
@@ -783,7 +871,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}d',
     shortHour: '{n}s',
     shortDay: '{n}g',
-    projectLabel: 'Proje'
+    projectLabel: 'Proje',
+    settingCheckUpdates: 'Güncellemeleri otomatik denetle',
+    settingCheckUpdatesDesc: '12 saatte bir herkese açık GitHub Releases API’sini kontrol eder ve yeni sürümde küçük bir rozet gösterir.',
+    updateAvailable: 'Yeni sürüm mevcut: v{v}',
+    updateView: 'Sürümü görüntüle',
+    updateDismiss: 'Yoksay',
+    checkUpdateNow: 'Güncelleme denetle',
+    upToDate: 'Güncel',
+    updateCheckFailed: 'Güncelleme denetimi başarısız'
   },
   th: {
     sectionTitle: 'ล่าสุด',
@@ -847,7 +943,15 @@ export const MESSAGES = Object.freeze({
     shortMin: '{n}m',
     shortHour: '{n}h',
     shortDay: '{n}d',
-    projectLabel: 'โปรเจกต์'
+    projectLabel: 'โปรเจกต์',
+    settingCheckUpdates: 'ตรวจสอบอัปเดตอัตโนมัติ',
+    settingCheckUpdatesDesc: 'ตรวจสอบ GitHub Releases API สาธารณะทุก 12 ชั่วโมง และแสดงป้ายแจ้งเตือนเมื่อมีเวอร์ชันใหม่ (ไม่ติดตั้งอัตโนมัติ)',
+    updateAvailable: 'มีเวอร์ชันใหม่ v{v}',
+    updateView: 'ดูรุ่นใหม่',
+    updateDismiss: 'ข้ามเวอร์ชันนี้',
+    checkUpdateNow: 'ตรวจสอบอัปเดต',
+    upToDate: 'เป็นเวอร์ชันล่าสุดแล้ว',
+    updateCheckFailed: 'ตรวจสอบอัปเดตไม่สำเร็จ'
   }
 });
 

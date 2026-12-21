@@ -42,18 +42,25 @@ test('createSettingsStore persists top/bottom position, recovers from backup, an
       defaultLimit: 20,
       includeScheduled: true,
       showHoverPreview: false,
+      showProjectBadge: false,
+      includePinned: false,
+      showRelativeTime: false,
       language: 'ja'
     });
     assert.equal(updated.position, 'top');
     assert.equal(updated.defaultLimit, 20);
     assert.equal(updated.includeScheduled, true);
-    assert.equal(updated.showHoverPreview, false);
+    assert.equal(updated.showHoverPreview, true);
+    assert.equal(updated.showProjectBadge, true);
+    assert.equal(updated.includePinned, true);
+    assert.equal(updated.showRelativeTime, true);
     assert.equal(updated.language, 'ja');
 
     const reloaded = createSettingsStore(dir);
     assert.equal(reloaded.get().position, 'top');
     assert.equal(reloaded.get().defaultLimit, 20);
-    assert.equal(reloaded.get().showHoverPreview, false);
+    assert.equal(reloaded.get().showHoverPreview, true);
+    assert.equal(reloaded.get().showRelativeTime, true);
     assert.equal(reloaded.get().language, 'ja');
 
     // Corrupt primary file and ensure .bak recovery works.

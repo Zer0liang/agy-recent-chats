@@ -1,7 +1,7 @@
 {
   "name": "agy-recent-chats",
   "displayName": "Recent Chats Sidebar",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Zer0liang",
   "description": "Adds a collapsible Codex-style cross-project Recent conversations section to the Antigravity sidebar (configurable bottom or top placement), with compact project badges and auto-following native SectionHeader, status indicators, hover card, and right-click conversation menu.",
   "homepage": "https://github.com/Zer0liang/agy-recent-chats",

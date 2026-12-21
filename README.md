@@ -19,7 +19,7 @@
   - 默认展示 **10 条**，支持折叠/展开区块；点击「展开更多」一次展开至上限（默认 **50 条**）；
   - 保留紧凑单行布局与**所属项目小标签**，同步原生选中态与悬浮样式，点击无刷新路由跳转；
   - **分组标题、会话状态动效、悬浮信息卡片、右键会话菜单全部动态复用 Antigravity 官方原生组件**（无硬编码混淆名，随官方版本升级自动同步进行中动效、后台任务、等待审批工具图标、未读蓝点、原生悬浮卡、原地重命名/置顶/分支/拆分视图/归档/删除等全部能力），并具备无感降级兜底。
-- **独立运行与 13 语言支持**：提供右侧栏 Sidecar 设置面板与区块标题栏快捷设置（总开关、显示位置、默认条数、展开上限、项目标签、定时任务、置顶项、相对时间、默认折叠、冷启动自动带参重启、13 种界面语言）。
+- **独立运行与 13 语言支持**：提供右侧栏 Sidecar 设置面板与区块标题栏快捷设置（总开关、显示位置、默认条数、展开上限、定时任务、默认折叠、冷启动自动带参重启、自动检查新版本及内嵌更新说明摘要、13 种界面语言；项目标签、原生悬浮卡、置顶项与相对时间默认固定开启）。
 
 ### 安装、分享与卸载
 ```bash
@@ -39,7 +39,7 @@ bash uninstall.sh
 - **查看与配置入口**：在 Antigravity 左侧栏 **插件（Plugins）** 中可管理启停；在右侧辅助面板可打开 **Recent Chats** 完整设置页；鼠标悬停在左侧栏 `最近 ∨` 标题栏右侧点击 `⚙` 也可原地切换位置和常用选项。
 
 ### 运行时范围与安全透明声明
-- **零外网请求**：仅连接本机 `127.0.0.1` 的 Antigravity 本地调试端口（`DevToolsActivePort`）与插件自身带随机 Token 鉴权的本地环回设置服务。
+- **零低频外网隐私承诺**：日常运行仅连接本机 `127.0.0.1` 的 Antigravity 本地调试端口（`DevToolsActivePort`）与插件自身带随机 Token 鉴权的本地环回设置服务；可选的「自动检查新版本」开关（默认开启，可随时关闭）每 12 小时只读请求一次公开的 GitHub `releases/latest` 接口以提示新版本，**不上传任何数据、不携带凭据、不做自动下载或覆盖**。
 - **数据隔离**：仅读写本插件私有目录 `~/.gemini/antigravity/plugin_data/agy-recent-chats/`，不修改 `app.asar` 或其他插件目录，不触碰 OAuth/系统钥匙串凭据。
 - **安全渲染**：主路径通过 `React.createElement` / `ReactDOM.createRoot` 安全挂载原生组件，降级路径使用标准 DOM API 与 `textContent` 构建，不使用 `innerHTML` / `outerHTML` / `eval`。
 
@@ -62,12 +62,12 @@ A standalone Antigravity 2.0 sidebar plugin that adds a collapsible, Codex-style
 ### Install, Share & Uninstall
 ```bash
 bash install.sh              # macOS / Linux
-npm run pack                 # Build shareable dist/agy-recent-chats-v1.1.0.zip
+npm run pack                 # Build shareable dist/agy-recent-chats-v1.2.0.zip
 bash uninstall.sh            # Or pass --purge-data
 ```
 On Windows PowerShell: `powershell -ExecutionPolicy Bypass -File install.ps1`.
 
 ### Runtime & Security Scope
-- **Zero outbound network requests**: Communicates only over `127.0.0.1` with Antigravity's local `DevToolsActivePort` and its own token-authenticated loopback API.
+- **Minimal, toggleable network scope**: Core runtime communicates only over `127.0.0.1` with Antigravity's local `DevToolsActivePort` and its own token-authenticated loopback API. An optional, toggleable update checker (default ON, can be disabled in settings) polls the public GitHub `releases/latest` endpoint every 12 hours to show a release link badge—no telemetry, no credentials, and no automatic download/overwrite.
 - **Strict isolation**: Writes only to `~/.gemini/antigravity/plugin_data/agy-recent-chats/`. Never touches `app.asar`, other plugins, or OS keyrings / OAuth tokens.
 - **Safe DOM**: Primary rendering uses `React.createElement` / `ReactDOM.createRoot` to mount native components safely, with a standard `createElement` / `createElementNS` / `textContent` fallback (no `innerHTML`, `outerHTML`, or `eval`).

@@ -86,6 +86,15 @@ export function renderSidecarHtml({ version = '1.0.0', token = '' } = {}) {
     .dot.warn { background: #f59e0b; }
     .dot.off { background: #71717a; }
     .status-hint { font-size: 11.5px; color: var(--muted-foreground, #a1a1aa); margin: 0; }
+    .update-notes {
+      margin: 4px 0 2px; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border, rgba(127,127,127,.16));
+      background: var(--background, rgba(0,0,0,.14));
+      color: var(--muted-foreground, #a1a1aa);
+      font-size: 11.5px; line-height: 1.5;
+      white-space: pre-wrap; word-break: break-word;
+      max-height: 140px; overflow-y: auto;
+    }
     .status-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
     .btn-primary { background: var(--primary, #3b82f6); border-color: transparent; color: #fff; }
     .card {
@@ -145,8 +154,9 @@ export function renderSidecarHtml({ version = '1.0.0', token = '' } = {}) {
     const matchLocale = ${matchLocale.toString()};
     const SUPPORTED_LANGUAGES = BOOT.supportedLanguages;
 
-    let state = { settings: {}, cdp: { connected: false, debugPort: 0, targetCount: 0 }, manualCommand: '' };
+    let state = { settings: {}, cdp: { connected: false, debugPort: 0, targetCount: 0 }, update: { hasUpdate: false, showBanner: false }, manualCommand: '' };
     let relaunchBusy = false;
+    let checkUpdateBusy = false;
     let toastTimer = null;
 
     function resolveLang() {
@@ -230,8 +240,41 @@ export function renderSidecarHtml({ version = '1.0.0', token = '' } = {}) {
         const data = await apiFetch('/api/status');
         if (data?.settings) state.settings = data.settings;
         if (data?.cdp) state.cdp = data.cdp;
+        if (data?.update) state.update = data.update;
         if (typeof data?.manualCommand === 'string') state.manualCommand = data.manualCommand;
         if (state.cdp?.connected) relaunchBusy = false;
+        render();
+      } catch {}
+    }
+
+    async function checkUpdateNow() {
+      if (checkUpdateBusy) return;
+      checkUpdateBusy = true;
+      render();
+      let toastMsg = '';
+      try {
+        const data = await apiFetch('/api/update/check', { method: 'POST' });
+        if (data?.update) state.update = data.update;
+        if (data?.update?.failed) toastMsg = t('updateCheckFailed');
+        else if (data?.update?.hasUpdate) toastMsg = t('updateAvailable', { v: data.update.latestVersion });
+        else toastMsg = t('upToDate');
+      } catch {
+        toastMsg = t('updateCheckFailed');
+      } finally {
+        checkUpdateBusy = false;
+        render();
+        if (toastMsg) showSavedToast(toastMsg);
+      }
+    }
+
+    async function dismissUpdate(version) {
+      try {
+        const data = await apiFetch('/api/update/dismiss', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version })
+        });
+        if (data?.update) state.update = data.update;
         render();
       } catch {}
     }
@@ -365,6 +408,54 @@ export function renderSidecarHtml({ version = '1.0.0', token = '' } = {}) {
       }
       app.appendChild(statusCard);
 
+      if (state.update?.hasUpdate && state.update.latestVersion) {
+        const updCard = document.createElement('div');
+        updCard.className = 'status';
+        updCard.setAttribute('data-testid', 'update-banner');
+        const updLine = document.createElement('div');
+        updLine.className = 'status-line';
+        const uDot = document.createElement('span');
+        uDot.className = 'dot ok';
+        const uText = document.createElement('span');
+        uText.textContent = t('updateAvailable', { v: state.update.latestVersion });
+        updLine.appendChild(uDot);
+        updLine.appendChild(uText);
+        updCard.appendChild(updLine);
+
+        if (state.update.releaseNotes) {
+          const notesEl = document.createElement('div');
+          notesEl.className = 'update-notes';
+          notesEl.setAttribute('data-testid', 'update-notes');
+          notesEl.textContent = String(state.update.releaseNotes);
+          updCard.appendChild(notesEl);
+        }
+
+        const updActions = document.createElement('div');
+        updActions.className = 'status-actions';
+        const viewBtn = document.createElement('a');
+        viewBtn.className = 'btn btn-primary';
+        viewBtn.style.textDecoration = 'none';
+        const rawUrl = String(state.update.releaseUrl || '');
+        viewBtn.href = /^https:\\/\\/github\\.com\\/Zer0liang\\/agy-recent-chats\\/releases(?:\\/|$)/.test(rawUrl)
+          ? rawUrl
+          : 'https://github.com/Zer0liang/agy-recent-chats/releases';
+        viewBtn.target = '_blank';
+        viewBtn.rel = 'noopener noreferrer';
+        viewBtn.textContent = t('updateView');
+        updActions.appendChild(viewBtn);
+
+        if (state.update.showBanner) {
+          const disBtn = document.createElement('button');
+          disBtn.type = 'button';
+          disBtn.className = 'btn';
+          disBtn.textContent = t('updateDismiss');
+          disBtn.addEventListener('click', () => { void dismissUpdate(state.update.latestVersion); });
+          updActions.appendChild(disBtn);
+        }
+        updCard.appendChild(updActions);
+        app.appendChild(updCard);
+      }
+
       const card = document.createElement('div');
       card.className = 'card';
       card.appendChild(makeSwitchRow('enabled', 'settingEnabled', 'settingEnabledDesc'));
@@ -391,13 +482,10 @@ export function renderSidecarHtml({ version = '1.0.0', token = '' } = {}) {
         BOOT.maxExpandedOptions.map(n => ({ value: n, label: t('itemsCount', { n }) })),
         Number
       ));
-      card.appendChild(makeSwitchRow('showProjectBadge', 'settingShowProjectBadge', 'settingShowProjectBadgeDesc'));
-      card.appendChild(makeSwitchRow('showHoverPreview', 'settingShowHoverPreview', 'settingShowHoverPreviewDesc'));
       card.appendChild(makeSwitchRow('includeScheduled', 'settingIncludeScheduled', 'settingIncludeScheduledDesc'));
-      card.appendChild(makeSwitchRow('includePinned', 'settingIncludePinned', 'settingIncludePinnedDesc'));
-      card.appendChild(makeSwitchRow('showRelativeTime', 'settingShowRelativeTime', 'settingShowRelativeTimeDesc'));
       card.appendChild(makeSwitchRow('defaultCollapsed', 'settingDefaultCollapsed', 'settingDefaultCollapsedDesc'));
       card.appendChild(makeSwitchRow('autoRelaunch', 'settingAutoRelaunch', 'settingAutoRelaunchDesc'));
+      card.appendChild(makeSwitchRow('checkUpdates', 'settingCheckUpdates', 'settingCheckUpdatesDesc'));
       card.appendChild(makeSelectRow(
         'language',
         'settingLanguage',
@@ -411,15 +499,26 @@ export function renderSidecarHtml({ version = '1.0.0', token = '' } = {}) {
 
       const footer = document.createElement('div');
       footer.className = 'footer';
+      const footerLeft = document.createElement('div');
+      footerLeft.style.display = 'flex';
+      footerLeft.style.gap = '8px';
       const resetBtn = document.createElement('button');
       resetBtn.type = 'button';
       resetBtn.className = 'btn';
       resetBtn.textContent = t('resetDefaults');
       resetBtn.addEventListener('click', () => { void resetSettings(); });
+      const checkBtn = document.createElement('button');
+      checkBtn.type = 'button';
+      checkBtn.className = 'btn';
+      checkBtn.disabled = checkUpdateBusy;
+      checkBtn.textContent = t('checkUpdateNow');
+      checkBtn.addEventListener('click', () => { void checkUpdateNow(); });
+      footerLeft.appendChild(resetBtn);
+      footerLeft.appendChild(checkBtn);
       const toast = document.createElement('span');
       toast.id = 'saved-toast';
       toast.className = 'toast';
-      footer.appendChild(resetBtn);
+      footer.appendChild(footerLeft);
       footer.appendChild(toast);
       app.appendChild(footer);
     }
@@ -438,6 +537,8 @@ export function startSidecarWebUi({
   getStatus,
   onSetSettings,
   onResetSettings,
+  onCheckUpdate,
+  onDismissUpdate,
   onRelaunch,
   env = process.env
 } = {}) {
@@ -506,6 +607,39 @@ export function startSidecarWebUi({
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, error: err?.message || 'Reset failed' }));
+      }
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/update/check') {
+      if (!isAuthorized(req, url)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+        return;
+      }
+      try {
+        const update = await onCheckUpdate?.();
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, update }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || 'Check failed' }));
+      }
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/update/dismiss') {
+      if (!isAuthorized(req, url)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const update = await onDismissUpdate?.(String(body?.version || ''));
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, update }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || 'Dismiss failed' }));
       }
       return;
     }

@@ -82,11 +82,22 @@ test('buildInjectScript and renderSidecarHtml obey security invariants and suppo
   assert.equal(script.includes('MutationObserver'), false);
 
   const html = renderSidecarHtml({ version: '1.0.0', token: 'tok' });
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'Expected inline script block in Sidecar HTML');
+  assert.doesNotThrow(() => new Function(scriptMatch[1]), 'Inline Sidecar script must parse cleanly');
   assert.equal(/\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/.test(html), false);
   assert.equal(/\beval\s*\(/.test(html), false);
   assert.ok(html.includes('/preload.js'));
   assert.ok(html.includes('settingPosition'));
-  assert.ok(html.includes('settingShowHoverPreview'));
+  assert.ok(html.includes('settingIncludeScheduled'));
+  assert.ok(html.includes('settingCheckUpdates'));
+  assert.ok(html.includes('/api/update/check'));
+  assert.ok(html.includes('data-testid\', \'update-notes\''));
+  assert.ok(html.includes('notesEl.textContent = String(state.update.releaseNotes)'));
+  assert.equal(html.includes("makeSwitchRow('showProjectBadge'"), false);
+  assert.equal(html.includes("makeSwitchRow('showHoverPreview'"), false);
+  assert.equal(html.includes("makeSwitchRow('includePinned'"), false);
+  assert.equal(html.includes("makeSwitchRow('showRelativeTime'"), false);
 });
 
 test('plugin.json and sidecar.json are valid standalone manifests', () => {

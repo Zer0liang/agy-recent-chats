@@ -13,6 +13,7 @@ import {
 } from './lib/relaunch.mjs';
 import { createSettingsStore, getPluginDataDir } from './lib/settings.mjs';
 import { startSidecarWebUi } from './lib/sidecar-ui.mjs';
+import { createUpdateChecker } from './lib/updates.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = getPluginDataDir();
@@ -81,7 +82,7 @@ function readJsonBody(req, maxBytes = 8192) {
   });
 }
 
-export function startLocalApiServer({ settingsStore, getCdp, token = API_TOKEN } = {}) {
+export function startLocalApiServer({ settingsStore, updateChecker, getCdp, token = API_TOKEN } = {}) {
   return new Promise((resolve, reject) => {
     const server = createServer(async (req, res) => {
       const origin = String(req.headers.origin || '');
@@ -110,6 +111,12 @@ export function startLocalApiServer({ settingsStore, getCdp, token = API_TOKEN }
 
       if (!isValidToken(url.searchParams.get('token'), token)) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized' }, origin);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/update') {
+        const update = updateChecker ? updateChecker.getState() : { showBanner: false, hasUpdate: false };
+        sendJson(res, 200, { ok: true, update }, origin);
         return;
       }
 
@@ -155,9 +162,18 @@ if (IS_DIRECT_RUN) {
 
   const settingsStore = createSettingsStore(DATA_DIR);
   let cdpInjector = null;
+  const updateChecker = createUpdateChecker({
+    dataDir: DATA_DIR,
+    currentVersion: VERSION,
+    getEnabled: () => settingsStore.get().checkUpdates !== false,
+    onUpdateState: next => {
+      void cdpInjector?.pushUpdate?.(next);
+    }
+  });
 
   const { server: apiServer, port: apiPort } = await startLocalApiServer({
     settingsStore,
+    updateChecker,
     getCdp: () => cdpInjector,
     token: API_TOKEN
   });
@@ -170,6 +186,7 @@ if (IS_DIRECT_RUN) {
     getSettings: () => settingsStore.get()
   });
   cdpInjector.start();
+  updateChecker.start();
 
   const relaunchStatePath = join(DATA_DIR, 'relaunch-state.json');
   const remoteSsh = isRemoteSshEnv();
@@ -180,18 +197,23 @@ if (IS_DIRECT_RUN) {
     getStatus: () => ({
       settings: settingsStore.get(),
       cdp: cdpInjector.getStatus(),
+      update: updateChecker.getState(),
       manualCommand
     }),
     onSetSettings: async patch => {
       const next = settingsStore.set(patch);
       await cdpInjector.pushSettings(next);
+      void cdpInjector.pushUpdate(updateChecker.getState());
       return next;
     },
     onResetSettings: async () => {
       const next = settingsStore.reset();
       await cdpInjector.pushSettings(next);
+      void cdpInjector.pushUpdate(updateChecker.getState());
       return next;
     },
+    onCheckUpdate: async () => updateChecker.check({ force: true }),
+    onDismissUpdate: async version => updateChecker.dismiss(version),
     onRelaunch: async () => scheduleRelaunch({ dataDir: DATA_DIR, manual: true })
   });
 
@@ -229,6 +251,7 @@ if (IS_DIRECT_RUN) {
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    updateChecker?.stop?.();
     cdpInjector?.stop();
     void Promise.resolve(cdpInjector?.disposeInjected?.()).finally(() => {
       try { apiServer.close(); } catch {}

@@ -9,18 +9,23 @@ export const DEFAULT_LIMIT_OPTIONS = Object.freeze([5, 10, 15, 20, 30]);
 export const MAX_EXPANDED_OPTIONS = Object.freeze([25, 50, 100]);
 export const LANGUAGE_OPTIONS = Object.freeze(['auto', ...SUPPORTED_LANGUAGES]);
 
+export const LOCKED_SETTINGS = Object.freeze({
+  showProjectBadge: true,
+  showHoverPreview: true,
+  includePinned: true,
+  showRelativeTime: true
+});
+
 export const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
   position: 'bottom',
   defaultLimit: 10,
   maxExpandedLimit: 50,
-  showProjectBadge: true,
-  showHoverPreview: true,
+  ...LOCKED_SETTINGS,
   includeScheduled: false,
-  includePinned: true,
-  showRelativeTime: false,
   defaultCollapsed: false,
   autoRelaunch: true,
+  checkUpdates: true,
   language: 'auto'
 });
 
@@ -46,7 +51,9 @@ export function normalizeSettings(raw = {}) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const next = {};
   for (const [key, fallback] of Object.entries(DEFAULT_SETTINGS)) {
-    next[key] = isValidSetting(key, src[key]) ? src[key] : fallback;
+    next[key] = Object.hasOwn(LOCKED_SETTINGS, key)
+      ? LOCKED_SETTINGS[key]
+      : (isValidSetting(key, src[key]) ? src[key] : fallback);
   }
   if (next.maxExpandedLimit < next.defaultLimit) {
     next.maxExpandedLimit = Math.max(next.defaultLimit, DEFAULT_SETTINGS.maxExpandedLimit);
