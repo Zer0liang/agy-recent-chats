@@ -62,7 +62,7 @@ A standalone Antigravity 2.0 sidebar plugin that adds a collapsible, Codex-style
 ### Install, Share & Uninstall
 ```bash
 bash install.sh              # macOS / Linux
-npm run pack                 # Build shareable dist/agy-recent-chats-v1.2.0.zip
+npm run pack                 # Build shareable dist/agy-recent-chats-v1.2.1.zip
 bash uninstall.sh            # Or pass --purge-data
 ```
 On Windows PowerShell: `powershell -ExecutionPolicy Bypass -File install.ps1`.
