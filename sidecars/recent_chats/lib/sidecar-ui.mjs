@@ -157,7 +157,19 @@ export function renderSidecarHtml({ version = '1.0.0', token = '' } = {}) {
     let state = { settings: {}, cdp: { connected: false, debugPort: 0, targetCount: 0 }, update: { hasUpdate: false, showBanner: false }, manualCommand: '' };
     let relaunchBusy = false;
     let checkUpdateBusy = false;
+    let lastStateSig = '';
     let toastTimer = null;
+
+    function getStateSig() {
+      return JSON.stringify({
+        settings: state.settings,
+        cdp: state.cdp,
+        update: state.update,
+        manualCommand: state.manualCommand,
+        relaunchBusy,
+        checkUpdateBusy
+      });
+    }
 
     function resolveLang() {
       const configured = state.settings?.language;
@@ -243,6 +255,7 @@ export function renderSidecarHtml({ version = '1.0.0', token = '' } = {}) {
         if (data?.update) state.update = data.update;
         if (typeof data?.manualCommand === 'string') state.manualCommand = data.manualCommand;
         if (state.cdp?.connected) relaunchBusy = false;
+        if (getStateSig() === lastStateSig) return;
         render();
       } catch {}
     }
@@ -341,6 +354,7 @@ export function renderSidecarHtml({ version = '1.0.0', token = '' } = {}) {
     function render() {
       const app = document.getElementById('app');
       if (!app) return;
+      lastStateSig = getStateSig();
       document.documentElement.lang = resolveLang();
       while (app.firstChild) app.removeChild(app.firstChild);
 

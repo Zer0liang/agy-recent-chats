@@ -187,13 +187,19 @@ export function createUpdateChecker({
     return emit();
   };
 
+  const nextCheckDelayMs = () => {
+    if (!getEnabled() || persisted.lastCheckedAt <= 0) return CHECK_INTERVAL_MS;
+    const remaining = CHECK_INTERVAL_MS - (now() - persisted.lastCheckedAt);
+    return remaining > 0 ? Math.min(remaining, CHECK_INTERVAL_MS) : CHECK_INTERVAL_MS;
+  };
+
   const scheduleNext = delayMs => {
     if (!running) return;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       void check().finally(() => {
-        scheduleNext(CHECK_INTERVAL_MS);
+        scheduleNext(nextCheckDelayMs());
       });
     }, delayMs);
     timer.unref?.();

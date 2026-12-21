@@ -94,6 +94,7 @@ test('buildInjectScript and renderSidecarHtml obey security invariants and suppo
   assert.ok(html.includes('/api/update/check'));
   assert.ok(html.includes('data-testid\', \'update-notes\''));
   assert.ok(html.includes('notesEl.textContent = String(state.update.releaseNotes)'));
+  assert.ok(html.includes('if (getStateSig() === lastStateSig) return;'));
   assert.equal(html.includes("makeSwitchRow('showProjectBadge'"), false);
   assert.equal(html.includes("makeSwitchRow('showHoverPreview'"), false);
   assert.equal(html.includes("makeSwitchRow('includePinned'"), false);

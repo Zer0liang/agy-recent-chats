@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -9,6 +9,7 @@ import {
   createUpdateChecker,
   isAllowedReleaseUrl,
   RELEASES_PAGE_URL,
+  STARTUP_DELAY_MS,
   summarizeReleaseNotes
 } from '../sidecars/recent_chats/lib/updates.mjs';
 
@@ -133,6 +134,58 @@ test('createUpdateChecker respects cooldown, toggle, dismiss, bad URLs, and netw
     assert.equal(sErr.latestVersion, '1.3.0');
     assert.equal(sErr.failed, true);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('start schedules next check for remaining cooldown instead of full 12h after startup skip', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-rc-upd-sched-'));
+  let now = Date.UTC(2026, 11, 21, 12, 0, 0);
+  const elevenHoursAgo = now - (11 * 60 * 60 * 1000);
+  writeFileSync(join(dir, 'update-check.json'), JSON.stringify({
+    lastCheckedAt: elevenHoursAgo,
+    latestVersion: '1.2.0',
+    releaseUrl: RELEASES_PAGE_URL,
+    releaseNotes: '',
+    dismissedVersion: ''
+  }));
+
+  let fetchCalls = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const checker = createUpdateChecker({
+    dataDir: dir,
+    currentVersion: '1.2.0',
+    getEnabled: () => true,
+    now: () => now,
+    fetchImpl: async () => {
+      fetchCalls++;
+      return {
+        ok: true,
+        json: async () => ({
+          tag_name: 'v1.2.1',
+          html_url: 'https://github.com/Zer0liang/agy-recent-chats/releases/tag/v1.2.1',
+          body: 'fix'
+        })
+      };
+    }
+  });
+
+  try {
+    checker.start();
+    // Startup check at +30s hits cooldown and must skip network call
+    now += STARTUP_DELAY_MS;
+    t.mock.timers.tick(STARTUP_DELAY_MS);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fetchCalls, 0);
+
+    // Remaining cooldown is 1h - 30s; ticking that exact remaining window triggers the check
+    const remaining = CHECK_INTERVAL_MS - (now - elevenHoursAgo);
+    now += remaining;
+    t.mock.timers.tick(remaining);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fetchCalls, 1);
+  } finally {
+    checker.stop();
     rmSync(dir, { recursive: true, force: true });
   }
 });
