@@ -16,6 +16,7 @@ const FILES = [
   'package.json',
   'LICENSE',
   'README.md',
+  'docs/preview.png',
   'install.sh',
   'install.ps1',
   'uninstall.sh',

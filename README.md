@@ -26,7 +26,7 @@
 - **轻量更新提醒与内嵌更新说明摘要**：默认开启（可随时关闭），启动 **30 秒后**及每 **12 小时**只读检查一次 GitHub `releases/latest`（启动命中冷却期按剩余时间补查，也支持手动点「检查更新」）；发现新版本时，在侧栏 `最近 ∨` 标题栏（含纯 DOM 降级模式）显示 `↑ vX.Y.Z` 徽标，在设置页更新卡片内嵌前 600 字纯文本更新说明摘要（可滚动阅读，`textContent` 安全渲染，零额外请求），并提供「查看更新 / 忽略」按钮。
 
 ### 安装、分享与卸载
-- **直接下载安装包**：前往 [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest) 下载最新 `agy-recent-chats-v1.2.1.zip`，解压后执行安装脚本即可。
+- **直接下载安装包**：前往 [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest) 下载最新 `agy-recent-chats-v1.2.2.zip`，解压后执行安装脚本即可。
 ```bash
 # macOS / Linux 安装到 ~/.gemini/config/plugins/agy-recent-chats
 bash install.sh
@@ -72,7 +72,7 @@ A standalone Antigravity 2.0 sidebar plugin that adds a collapsible, Codex-style
 Download the latest archive directly from [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest), or install from source:
 ```bash
 bash install.sh              # macOS / Linux
-npm run pack                 # Build shareable dist/agy-recent-chats-v1.2.1.zip
+npm run pack                 # Build shareable dist/agy-recent-chats-v1.2.2.zip
 bash uninstall.sh            # Or pass --purge-data
 ```
 On Windows PowerShell: `powershell -ExecutionPolicy Bypass -File install.ps1`.
