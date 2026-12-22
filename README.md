@@ -26,22 +26,25 @@
 - **轻量更新提醒与内嵌更新说明摘要**：默认开启（可随时关闭），启动 **30 秒后**及每 **12 小时**只读检查一次 GitHub `releases/latest`（启动命中冷却期按剩余时间补查，也支持手动点「检查更新」）；发现新版本时，在侧栏 `最近 ∨` 标题栏（含纯 DOM 降级模式）显示 `↑ vX.Y.Z` 徽标，在设置页更新卡片内嵌前 600 字纯文本更新说明摘要（可滚动阅读，`textContent` 安全渲染，零额外请求），并提供「查看更新 / 忽略」按钮。
 
 ### 安装、分享与卸载
-- **直接下载安装包**：前往 [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest) 下载最新 `agy-recent-chats-v1.2.2.zip`，解压后执行安装脚本即可。
-```bash
-# macOS / Linux 安装到 ~/.gemini/config/plugins/agy-recent-chats
-bash install.sh
+**环境要求**：Antigravity 2.0 · Node.js `>= 22.13`
 
-# Windows PowerShell 安装
-powershell -ExecutionPolicy Bypass -File install.ps1
-
-# 打包可分享给朋友的 zip 安装包（输出到 dist/）
-npm run pack
-
-# 卸载（默认保留配置，加 --purge-data 一并清理）
-bash uninstall.sh
-```
-- **每次启动自动加载**：安装并启用后，Antigravity 每次启动都会自动拉起插件 Sidecar；若客户端直接冷启动时未带本地调试端口，插件内置防循环保护机制会自动带 `--remote-debugging-port=0` 重启一次启用侧栏（也可在设置中关闭并改为手动重启）。
-- **查看与配置入口**：在 Antigravity 左侧栏 **插件（Plugins）** 中可管理启停；在右侧辅助面板可打开 **Recent Chats** 完整设置页；鼠标悬停在左侧栏 `最近 ∨` 标题栏右侧点击 `⚙` 也可原地切换位置和常用选项。
+- **方式一：直接下载** — 从 [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest) 下载 `agy-recent-chats-v1.2.2.zip`，解压后运行对应安装脚本。
+- **方式二：源码安装**
+  ```bash
+  git clone https://github.com/Zer0liang/agy-recent-chats.git && cd agy-recent-chats
+  bash install.sh                                                     # macOS / Linux
+  powershell -ExecutionPolicy Bypass -File install.ps1                # Windows
+  ```
+- **常用维护命令**
+  ```bash
+  agy plugin validate --strict ~/.gemini/config/plugins/agy-recent-chats  # 校验已安装清单
+  npm run pack                                                            # 打包 dist/ zip
+  bash uninstall.sh                                                       # 卸载（加 --purge-data 清配置）
+  ```
+- **启用与打开设置**
+  1. 在左侧栏 **插件（Plugins）** 中启用 **Recent Chats Sidebar**（首次安装重启一次 Antigravity 生效，此后每次启动自动加载）。
+  2. 悬停左侧栏 `最近 ∨` 点击 `⚙` 可切换 **4 项快捷设置**；如需 **9 项完整设置与更新卡片**，先回到**任意对话页面**，再从右侧辅助面板打开 **Recent Chats**。
+  3. 若冷启动未带本地调试端口，插件内置防循环保护会自动带 `--remote-debugging-port=0` 重启一次（可在设置中关闭）。
 
 ### 运行时范围与安全透明声明
 - **最小化、可关闭的外网范围**：日常核心运行仅连接本机 `127.0.0.1` 的 Antigravity 本地调试端口（`DevToolsActivePort`）与插件自身带随机 Token 鉴权的本地环回设置服务；可选的「自动检查新版本」开关（默认开启，可随时关闭）仅在启动 30 秒后及每 12 小时只读请求一次公开的 GitHub `releases/latest` 接口以提示新版本并提取摘要，**不上传任何数据、不携带凭据、不做自动下载或覆盖**。
@@ -69,13 +72,24 @@ A standalone Antigravity 2.0 sidebar plugin that adds a collapsible, Codex-style
 - **Lightweight update checker with inline release notes**: Enabled by default (toggleable), checks GitHub `releases/latest` **30s after startup** and every **12 hours** (rescheduling for remaining cooldown on startup skip, plus manual Check now). When a newer version is found, displays a compact `↑ vX.Y.Z` badge in both React `SectionHeader` and pure-DOM fallback, and shows a scrollable plaintext summary (up to 600 chars from `data.body`, safely rendered via `textContent`, zero extra requests) with View / Dismiss actions in the settings panel.
 
 ### Install, Share & Uninstall
-Download the latest archive directly from [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest), or install from source:
-```bash
-bash install.sh              # macOS / Linux
-npm run pack                 # Build shareable dist/agy-recent-chats-v1.2.2.zip
-bash uninstall.sh            # Or pass --purge-data
-```
-On Windows PowerShell: `powershell -ExecutionPolicy Bypass -File install.ps1`.
+**Requirements**: Antigravity 2.0 · Node.js `>= 22.13`
+
+- **Download release**: grab `agy-recent-chats-v1.2.2.zip` from [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest), extract, and run the installer below.
+- **Install from source**:
+  ```bash
+  git clone https://github.com/Zer0liang/agy-recent-chats.git && cd agy-recent-chats
+  bash install.sh                                                     # macOS / Linux
+  powershell -ExecutionPolicy Bypass -File install.ps1                # Windows
+  ```
+- **Maintenance**:
+  ```bash
+  agy plugin validate --strict ~/.gemini/config/plugins/agy-recent-chats  # Verify install
+  npm run pack                                                            # Build dist/ zip
+  bash uninstall.sh                                                       # Uninstall (--purge-data removes config)
+  ```
+- **Enable & configure**:
+  1. Enable **Recent Chats Sidebar** under **Plugins** (restart Antigravity once after first install).
+  2. Hover `最近 / Recent` and click `⚙` for **4 quick settings**. For the **9-item panel and update card**, switch to **any conversation view** (not the plugin details page) and open **Recent Chats** in the right auxiliary pane.
 
 ### Runtime & Security Scope
 - **Minimal, toggleable network scope**: Core runtime communicates only over `127.0.0.1` with Antigravity's local `DevToolsActivePort` and its own token-authenticated loopback API. An optional, toggleable update checker (default ON, can be disabled in settings) polls the public GitHub `releases/latest` endpoint 30s after startup and every 12 hours to show a release badge and inline plaintext summary—no telemetry, no credentials, and no automatic download/overwrite.
