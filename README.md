@@ -28,7 +28,7 @@
 ### 安装、分享与卸载
 **环境要求**：Antigravity 2.0 · Node.js `>= 22.13`
 
-- **方式一：直接下载** — 从 [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest) 下载 `agy-recent-chats-v1.2.2.zip`，解压后运行对应安装脚本。
+- **方式一：直接下载** — 从 [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest) 下载 `agy-recent-chats-v1.2.3.zip`，解压后运行对应安装脚本。
 - **方式二：源码安装**
   ```bash
   git clone https://github.com/Zer0liang/agy-recent-chats.git && cd agy-recent-chats
@@ -74,7 +74,7 @@ A standalone Antigravity 2.0 sidebar plugin that adds a collapsible, Codex-style
 ### Install, Share & Uninstall
 **Requirements**: Antigravity 2.0 · Node.js `>= 22.13`
 
-- **Download release**: grab `agy-recent-chats-v1.2.2.zip` from [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest), extract, and run the installer below.
+- **Download release**: grab `agy-recent-chats-v1.2.3.zip` from [GitHub Releases](https://github.com/Zer0liang/agy-recent-chats/releases/latest), extract, and run the installer below.
 - **Install from source**:
   ```bash
   git clone https://github.com/Zer0liang/agy-recent-chats.git && cd agy-recent-chats

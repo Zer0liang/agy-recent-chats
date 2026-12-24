@@ -28,6 +28,21 @@ export function buildCleanLaunchEnv(baseEnv = process.env) {
   return env;
 }
 
+export function buildWorkerLaunchEnv(
+  baseEnv = process.env,
+  { app = '', platform = process.platform, execPath = process.execPath } = {}
+) {
+  const env = {
+    ...buildCleanLaunchEnv(baseEnv),
+    AGY_RECENT_WORKER_APP: app,
+    AGY_RECENT_WORKER_PLATFORM: platform
+  };
+  if (baseEnv?.ELECTRON_RUN_AS_NODE || /Antigravity|Electron/i.test(String(execPath || ''))) {
+    env.ELECTRON_RUN_AS_NODE = String(baseEnv?.ELECTRON_RUN_AS_NODE || '1');
+  }
+  return env;
+}
+
 export function isRemoteSshEnv(env = process.env, platform = process.platform) {
   if (platform === 'win32') return false;
   if (env?.ANTIGRAVITY_VSCODE_HOST === '1') return true;
@@ -137,11 +152,7 @@ export function scheduleRelaunch({
     recordRelaunchAttempt(statePath);
   }
   const workerPath = fileURLToPath(import.meta.url);
-  const workerEnv = {
-    ...buildCleanLaunchEnv(env),
-    AGY_RECENT_WORKER_APP: app,
-    AGY_RECENT_WORKER_PLATFORM: platform
-  };
+  const workerEnv = buildWorkerLaunchEnv(env, { app, platform, execPath: process.execPath });
   const child = spawn(process.execPath, [workerPath, '--run-worker'], {
     detached: true,
     stdio: 'ignore',
@@ -154,9 +165,17 @@ export function scheduleRelaunch({
 
 const sleep = ms => new Promise(res => setTimeout(res, ms));
 
+export function getMacAntigravityPids(spawnSyncImpl = spawnSync, selfPid = process.pid) {
+  const r = spawnSyncImpl('/usr/bin/pgrep', ['-a', '-x', 'Antigravity'], { encoding: 'utf8', timeout: 2000 });
+  if (r.status !== 0) return [];
+  return String(r.stdout || '')
+    .split(/\s+/)
+    .map(s => Number(s.trim()))
+    .filter(pid => Number.isInteger(pid) && pid > 1 && pid !== selfPid);
+}
+
 function isMacAntigravityRunning() {
-  const r = spawnSync('/usr/bin/pgrep', ['-x', 'Antigravity'], { encoding: 'utf8', timeout: 2000 });
-  return r.status === 0 && Boolean((r.stdout || '').trim());
+  return getMacAntigravityPids().length > 0;
 }
 
 function isWinAntigravityRunning() {
@@ -170,17 +189,25 @@ async function runWorker() {
   const cleanEnv = buildCleanLaunchEnv(process.env);
 
   if (platform === 'darwin') {
+    let quitOk = false;
     try {
-      spawnSync('/usr/bin/osascript', ['-e', 'tell application "Antigravity" to quit'], {
+      const r = spawnSync('/usr/bin/osascript', ['-e', 'tell application "Antigravity" to quit'], {
         stdio: 'ignore',
         timeout: 4000
       });
+      quitOk = r.status === 0;
     } catch {}
-    for (let i = 0; i < 30; i++) {
+    if (!quitOk) {
+      for (const pid of getMacAntigravityPids()) {
+        try { process.kill(pid, 'SIGTERM'); } catch {}
+      }
+    }
+    for (let i = 0; i < 40; i++) {
       if (!isMacAntigravityRunning()) break;
       await sleep(350);
     }
-    await sleep(300);
+    if (isMacAntigravityRunning()) return;
+    await sleep(400);
     spawnSync('/usr/bin/open', ['-a', app, '--args', DEBUG_FLAG], {
       stdio: 'ignore',
       env: cleanEnv,

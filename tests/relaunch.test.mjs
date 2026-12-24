@@ -7,8 +7,10 @@ import {
   AUTO_RELAUNCH_COOLDOWN_MS,
   buildCleanLaunchEnv,
   buildManualLaunchCommand,
+  buildWorkerLaunchEnv,
   DEBUG_FLAG,
   evaluateAutoRelaunch,
+  getMacAntigravityPids,
   recordDebugPortReady,
   recordRelaunchAttempt
 } from '../sidecars/recent_chats/lib/relaunch.mjs';
@@ -29,6 +31,44 @@ test('buildCleanLaunchEnv scrubs Electron/sidecar/node bootstrap vars', () => {
   assert.equal(cleaned.NODE_OPTIONS, undefined);
   assert.equal(cleaned.ANTIGRAVITY_SIDECAR_WEB_PORT, undefined);
   assert.equal(cleaned.AGY_RECENT_WORKER_APP, undefined);
+});
+
+test('buildWorkerLaunchEnv preserves ELECTRON_RUN_AS_NODE for Electron Helper while scrubbing sidecar vars', () => {
+  const helperEnv = buildWorkerLaunchEnv(
+    {
+      PATH: '/usr/bin',
+      ELECTRON_RUN_AS_NODE: '1',
+      NODE_OPTIONS: '--inspect',
+      ANTIGRAVITY_SIDECAR_WEB_PORT: '12345'
+    },
+    {
+      app: '/Applications/Antigravity.app',
+      platform: 'darwin',
+      execPath: '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper'
+    }
+  );
+  assert.equal(helperEnv.ELECTRON_RUN_AS_NODE, '1');
+  assert.equal(helperEnv.NODE_OPTIONS, undefined);
+  assert.equal(helperEnv.ANTIGRAVITY_SIDECAR_WEB_PORT, undefined);
+  assert.equal(helperEnv.AGY_RECENT_WORKER_APP, '/Applications/Antigravity.app');
+  assert.equal(helperEnv.AGY_RECENT_WORKER_PLATFORM, 'darwin');
+
+  // Plain node binary without ELECTRON_RUN_AS_NODE stays clean
+  const plainNodeEnv = buildWorkerLaunchEnv(
+    { PATH: '/usr/bin' },
+    { app: '/Applications/Antigravity.app', platform: 'darwin', execPath: '/usr/local/bin/node' }
+  );
+  assert.equal(plainNodeEnv.ELECTRON_RUN_AS_NODE, undefined);
+});
+
+test('getMacAntigravityPids includes ancestor processes via pgrep -a and excludes self PID', () => {
+  const calls = [];
+  const pids = getMacAntigravityPids((cmd, args) => {
+    calls.push([cmd, args]);
+    return { status: 0, stdout: '19342\n99999\n' };
+  }, 99999);
+  assert.deepEqual(calls, [['/usr/bin/pgrep', ['-a', '-x', 'Antigravity']]]);
+  assert.deepEqual(pids, [19342]);
 });
 
 test('buildManualLaunchCommand formats per-platform commands with debug flag', () => {
